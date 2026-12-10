@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Apple AI Orb - WebGL 预览</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #ffffff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    cursor: pointer;
+  }
+  .island {
+    position: fixed;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 104px;
+    height: 28px;
+    background: #0b0b0d;
+    border-radius: 999px;
+    pointer-events: none;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  }
+  .hint {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: rgba(0, 0, 0, 0.35);
+    font-size: 13px;
+    pointer-events: none;
+    letter-spacing: 0.5px;
+  }
+</style>
+</head>
+<body>
+<canvas id="glcanvas"></canvas>
+<div class="island" title="灵动岛 / 原子岛位置示意"></div>
+<div class="hint">点击画面展开 / 收起果冻弹性光球</div>
+
+<script>
+const canvas = document.getElementById('glcanvas');
+const gl = canvas.getContext('webgl', { alpha: false, antialias: true, premultipliedAlpha: false });
+
+const vsSource = `
+attribute vec2 aPos;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+const fsSource = `
+precision highp float;
+
+uniform vec2 iResolution;
+uniform float iTime;
+uniform float iProgX;
+uniform float iProgY;
+uniform float iAlphaVis;
+uniform float iSlosh;
+uniform float iDpr;
+
+float sdSuperellipse(vec2 p, vec2 r, float n) {
+  vec2 q = abs(p) / max(r, vec2(0.001));
+  float m = pow(pow(q.x, n) + pow(q.y, n), 1.0 / n);
+  float avgR = 0.5 * (r.x + r.y);
+  return (m - 1.0) * avgR;
+}
+
+float waveHeight(float x, float t, float slosh) {
+  float scale = 1.0 + abs(slosh) * 0.55;
+  float arch = -0.055 * cos(x * 1.45);
+  float inertia = slosh * (0.22 * cos(x * 1.6) + 0.08 * sin(x * 4.2 + t * 5.0));
+  float w1 = 0.050 * scale * sin(x * 3.8 + t * 1.65);
+  float w2 = 0.024 * scale * sin(x * 7.5 - t * 2.45 + 1.1);
+  float w3 = 0.012 * cos(x * 12.0 + t * 3.1);
+  float edgeDrop = 0.055 * x * x;
+  return -0.03 + arch + inertia + w1 + w2 + w3 + edgeDrop;
+}
+
+vec4 renderOrb(vec2 fragCoord) {
+  float vis = clamp(iAlphaVis, 0.0, 1.0);
+  if (vis <= 0.001) return vec4(0.0);
+
+  float px = clamp(iProgX, 0.0, 1.48);
+  float py = clamp(iProgY, 0.0, 1.48);
+  float pAvg = 0.5 * (px + py);
+
+  float fullW = clamp(iResolution.x * 0.36, 130.0 * iDpr, 220.0 * iDpr);
+  float fullH = fullW * 0.78;
+
+  float dotSize = 18.0 * iDpr;
+  float curW = max(dotSize * 0.6, dotSize + (fullW - dotSize) * px);
+  float curH = max(dotSize * 0.6, dotSize + (fullH - dotSize) * py);
+  vec2 radius = vec2(curW * 0.5, curH * 0.5);
+
+  float startCenterY = 34.0 * iDpr;
+  float targetTop = 48.0 * iDpr;
+  float startTop = startCenterY - dotSize * 0.5;
+  float topMargin = startTop + (targetTop - startTop) * py;
+  vec2 center = vec2(iResolution.x * 0.5, topMargin + radius.y);
+  vec2 pos = fragCoord - center;
+
+  float expN = mix(2.0, 2.35, clamp(pAvg, 0.0, 1.0));
+  float dist = sdSuperellipse(pos, radius, expN);
+
+  vec2 shadowOffset = vec2(0.0, radius.y * 0.16);
+  vec2 shadowRadius = radius * vec2(1.02, 0.98);
+  float sDist = sdSuperellipse(pos - shadowOffset, shadowRadius, expN);
+  float shadowBlur = max(radius.y * 0.85, 18.0);
+  float shadowAlpha = exp(-max(sDist, 0.0) / shadowBlur * 2.0) * 0.24 * vis;
+  float shadowVert = smoothstep(-radius.y * 0.7, radius.y * 0.35, pos.y);
+  shadowAlpha *= mix(0.28, 1.0, shadowVert);
+
+  float aa = 1.6;
+  float mask = (1.0 - smoothstep(-aa, aa, dist)) * vis;
+
+  vec3 orbCol = vec3(0.0);
+  if (mask > 0.001) {
+    vec2 uv = pos / max(radius, vec2(1.0));
+    float edgeFactor = clamp(1.0 + dist / max(min(radius.x, radius.y), 1.0), 0.0, 1.0);
+
+    float yW = waveHeight(uv.x, iTime, iSlosh);
+    float dy = uv.y - yW;
+    float liquidMask = smoothstep(-0.06, 0.10, dy);
+
+    vec3 topCol = vec3(0.010, 0.011, 0.014);
+    float sideRim = pow(smoothstep(0.66, 0.99, edgeFactor), 2.8);
+    topCol += vec3(0.14, 0.12, 0.11) * sideRim * smoothstep(-0.65, 0.05, uv.y) * 0.55;
+    topCol *= mix(1.0, 0.15, smoothstep(-0.25, -0.82, uv.y));
+
+    float bottomGrad = smoothstep(-0.05, 0.95, uv.y);
+    float horizVignette = 1.0 - smoothstep(0.30, 1.02, abs(uv.x)) * 0.38;
+    vec3 silverBase = mix(vec3(0.56, 0.60, 0.66), vec3(0.76, 0.78, 0.81), bottomGrad);
+    silverBase *= horizVignette;
+
+    float centerGlow = exp(-pow(uv.x * 1.15, 2.0) - pow((uv.y - 0.62) * 1.75, 2.0));
+    silverBase += vec3(0.22, 0.23, 0.24) * centerGlow;
+
+    float sideDark = smoothstep(0.58, 0.98, edgeFactor) * (0.45 + 0.55 * abs(uv.x));
+    silverBase = mix(silverBase, vec3(0.26, 0.29, 0.34), sideDark * 0.55 * smoothstep(-0.08, 0.30, dy));
+
+    float outerGlassRim = smoothstep(0.84, 0.96, edgeFactor) * (1.0 - smoothstep(0.96, 1.0, edgeFactor));
+    silverBase += vec3(0.22, 0.25, 0.28) * outerGlassRim * smoothstep(-0.05, 0.25, dy);
+
+    orbCol = mix(topCol, silverBase, liquidMask);
+
+    float shift = 0.10 * sin(iTime * 0.85);
+    float phase = uv.x * 1.4 + 0.4 * sin(iTime * 0.7);
+    float horizEnv = exp(-pow((uv.x - shift) * 1.42, 2.0));
+    float softEnv = 0.16 + 0.84 * horizEnv;
+
+    float warmDist = dy + 0.048;
+    float warmGlow = exp(-pow(warmDist / 0.082, 2.0)) * softEnv;
+    vec3 warmColor = mix(vec3(1.0, 0.64, 0.20), vec3(1.0, 0.30, 0.10), clamp(0.45 + 0.55 * (uv.x + 0.25 * sin(iTime * 0.7)), 0.0, 1.0));
+
+    float coolDist = dy - 0.052;
+    float coolGlow = exp(-pow(coolDist / 0.095, 2.0)) * softEnv;
+    vec3 coolColor = mix(vec3(0.06, 0.62, 1.0), vec3(0.18, 0.38, 1.0), clamp(0.5 + 0.5 * cos(phase - 0.3), 0.0, 1.0));
+
+    float coreLine = exp(-pow(dy / 0.022, 2.0)) * horizEnv;
+    vec3 coreColor = mix(vec3(0.82, 0.97, 1.0), vec3(1.0, 0.94, 0.80), clamp(0.5 + 0.45 * uv.x, 0.0, 1.0));
+
+    float wideBlue = exp(-pow((dy - 0.13) / 0.22, 2.0)) * softEnv * smoothstep(-0.06, 0.08, dy);
+    float rightEdgeWarm = exp(-pow((uv.x - 0.90) / 0.14, 2.0)) * exp(-pow((dy - 0.03) / 0.20, 2.0));
+
+    float bandStrength = smoothstep(0.10, 0.68, pAvg) * (1.0 + abs(iSlosh) * 0.22);
+    orbCol += warmColor * warmGlow * 0.88 * bandStrength;
+    orbCol += coolColor * coolGlow * 0.95 * bandStrength;
+    orbCol += vec3(0.08, 0.46, 0.96) * wideBlue * 0.34 * bandStrength;
+    orbCol += coreColor * coreLine * 0.85 * bandStrength;
+    orbCol += vec3(0.92, 0.40, 0.16) * rightEdgeWarm * 0.38 * bandStrength;
+
+    orbCol = orbCol / (1.0 + orbCol * 0.22);
+    orbCol = clamp(orbCol, 0.0, 1.0);
+  }
+
+  vec3 shadowCol = vec3(0.08, 0.09, 0.12);
+  float outAlpha = mask + shadowAlpha * (1.0 - mask);
+  vec3 outPremul = orbCol * mask + shadowCol * shadowAlpha * (1.0 - mask);
+  return vec4(outPremul, outAlpha);
+}
+
+void main() {
+  vec2 fragCoord = vec2(gl_FragCoord.x, iResolution.y - gl_FragCoord.y);
+  vec4 orb = renderOrb(fragCoord);
+  vec3 bg = vec3(1.0);
+  vec3 finalCol = orb.rgb + bg * (1.0 - orb.a);
+  gl_FragColor = vec4(finalCol, 1.0);
+}
+`;
+
+function createShader(type, source) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, source);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+const program = gl.createProgram();
+gl.attachShader(program, createShader(gl.VERTEX_SHADER, vsSource));
+gl.attachShader(program, createShader(gl.FRAGMENT_SHADER, fsSource));
+gl.linkProgram(program);
+gl.useProgram(program);
+
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+
+const aPos = gl.getAttribLocation(program, 'aPos');
+gl.enableVertexAttribArray(aPos);
+gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+const uRes = gl.getUniformLocation(program, 'iResolution');
+const uTime = gl.getUniformLocation(program, 'iTime');
+const uProgX = gl.getUniformLocation(program, 'iProgX');
+const uProgY = gl.getUniformLocation(program, 'iProgY');
+const uAlphaVis = gl.getUniformLocation(program, 'iAlphaVis');
+const uSlosh = gl.getUniformLocation(program, 'iSlosh');
+const uDpr = gl.getUniformLocation(program, 'iDpr');
+
+let dpr = 1;
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// 双轴耦合果冻弹簧 + 液面晃动
+let progX = 0, velX = 1.6;
+let progY = 0, velY = 4.2;
+let slosh = -0.55, sloshVel = 3.5;
+let target = 1.0;
+
+canvas.addEventListener('click', () => {
+  if (target > 0.5) {
+    target = 0.0;
+  } else {
+    target = 1.0;
+    velY = 4.2;
+    velX = 1.6;
+    slosh = -0.55;
+    sloshVel = 3.5;
+  }
+});
+
+let lastTs = performance.now();
+const startTs = lastTs;
+
+function frame(now) {
+  const dt = Math.min((now - lastTs) / 1000.0, 0.04);
+  lastTs = now;
+
+  const stiffY = target > 0.5 ? 245.0 : 420.0;
+  const dampRatioY = target > 0.5 ? 0.36 : 0.78;
+  const stiffX = target > 0.5 ? 325.0 : 460.0;
+  const dampRatioX = target > 0.5 ? 0.38 : 0.80;
+
+  const dampY = 2.0 * dampRatioY * Math.sqrt(stiffY);
+  const dampX = 2.0 * dampRatioX * Math.sqrt(stiffX);
+
+  const subSteps = 4;
+  const h = dt / subSteps;
+  for (let i = 0; i < subSteps; i++) {
+    const prevVelY = velY;
+    const forceY = -stiffY * (progY - target) - dampY * velY;
+    velY += forceY * h;
+    progY += velY * h;
+
+    const accelY = (velY - prevVelY) / h;
+    const squash = target > 0.5 ? Math.max(-0.45, Math.min(0.45, -accelY * 0.012)) : 0.0;
+    const forceX = -stiffX * (progX - (target + squash)) - dampX * velX;
+    velX += forceX * h;
+    progX += velX * h;
+
+    const sloshForce = -180.0 * slosh - 7.5 * sloshVel + accelY * 0.018;
+    sloshVel += sloshForce * h;
+    slosh = Math.max(-0.65, Math.min(0.65, slosh + sloshVel * h));
+  }
+
+  if (target === 0.0 && progY < 0.004 && progX < 0.004 && Math.abs(velY) < 0.08) {
+    progX = 0; progY = 0; velX = 0; velY = 0;
+  }
+
+  const alphaVis = Math.max(0.0, Math.min(1.0, Math.min(progX, progY) * 2.8));
+  const elapsed = (now - startTs) / 1000.0;
+
+  gl.uniform2f(uRes, canvas.width, canvas.height);
+  gl.uniform1f(uTime, elapsed);
+  gl.uniform1f(uProgX, progX);
+  gl.uniform1f(uProgY, progY);
+  gl.uniform1f(uAlphaVis, alphaVis);
+  gl.uniform1f(uSlosh, slosh);
+  gl.uniform1f(uDpr, dpr);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# 排除提取的原厂系统 APK（体积大且属厂商版权文件）
+vendor/*.apk
+vendor/*.dex
+
+# Android 本地路径与编译缓存
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.iml
+.idea/
+.DS_Store
+Thumbs.db
