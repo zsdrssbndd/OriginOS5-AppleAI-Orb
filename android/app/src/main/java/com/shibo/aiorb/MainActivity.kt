@@ -229,6 +229,37 @@ class MainActivity : AppCompatActivity() {
 
             val initCfg = OrbConfig.getIslandConfig(this@MainActivity)
 
+            // 开关 0：与 LiquidVivo / 原生 SmartIsland 联动动画（方案 A：零手势冲突）
+            val rowLinkLiquid = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4f), 0, dp(8f))
+            }
+            val colLinkLiquid = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            colLinkLiquid.addView(TextView(this@MainActivity).apply {
+                text = "联动 LiquidVivo / 原生灵动岛（推荐）"
+                setTextColor(Color.parseColor("#0A84FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            colLinkLiquid.addView(TextView(this@MainActivity).apply {
+                text = "自动隐藏自带黑胶囊避免双岛重叠，零手势冲突；长按电源键唤起 AI 时自动对齐 LiquidVivo 当前胶囊尺寸，融化变身光球并 Q 弹接回"
+                setTextColor(Color.parseColor("#6B7280"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            })
+            rowLinkLiquid.addView(colLinkLiquid)
+            rowLinkLiquid.addView(Switch(this@MainActivity).apply {
+                isChecked = initCfg.linkLiquidIsland
+                setOnCheckedChangeListener { _, checked ->
+                    OrbConfig.setLinkLiquidIslandEnabled(this@MainActivity, checked)
+                    updateIslandStatusUi()
+                }
+            })
+            addView(rowLinkLiquid)
+
             // 开关 1：启用常驻胶囊
             val rowEnable = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL

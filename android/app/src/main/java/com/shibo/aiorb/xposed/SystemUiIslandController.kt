@@ -6,12 +6,16 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.hardware.display.DisplayManager
+import android.os.IBinder
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.SweepGradient
@@ -31,6 +35,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
@@ -104,6 +109,78 @@ object SystemUiIslandController {
     private var isQuickPillAttached = false
     private var autoCloseQuickPillRunnable: Runnable? = null
 
+    // LiquidVivo / OriginOS 原生 SmartIsland 联动状态
+    private data class SmartIslandGeo(
+        val widthDp: Float,
+        val heightDp: Float,
+        val topDp: Float,
+        val offsetXDp: Float,
+        val centerXPx: Float,
+        val centerYPx: Float
+    )
+
+    private var smartIslandHiddenByOrb = false
+    private var lastSmartIslandGeo: SmartIslandGeo? = null
+    private var smartIslandRestoreGuard: Runnable? = null
+
+    // 直连 com.vivo.systemuiplugin/com.vivo.island.IslandService 的系统原生 Binder 桥接
+    private var islandServiceManager: Any? = null
+    private var islandHideMethod: java.lang.reflect.Method? = null
+    private var islandServiceBound = false
+    private var nativeIslandHidden = false
+
+    private val islandServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            if (service == null) return
+            runCatching {
+                val ctx = appCtx ?: return
+                val pluginCtx = ctx.createPackageContext(
+                    "com.vivo.systemuiplugin",
+                    Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
+                )
+                val cl = pluginCtx.classLoader
+                val ifStubCls = cl.loadClass("com.vivo.island.IslandServiceIf\$Stub")
+                val islandIf = ifStubCls.getMethod("asInterface", IBinder::class.java).invoke(null, service)
+                val mgrBinder = islandIf?.javaClass?.getMethod("getService")?.invoke(islandIf) as? IBinder
+                if (mgrBinder != null) {
+                    val mgrStubCls = cl.loadClass("com.vivo.island.IslandServiceManager\$Stub")
+                    val mgr = mgrStubCls.getMethod("asInterface", IBinder::class.java).invoke(null, mgrBinder)
+                    val hideMethod = mgr?.javaClass?.getMethod(
+                        "hideIslandForScreenSharingPrivate",
+                        Boolean::class.javaPrimitiveType
+                    )
+                    islandServiceManager = mgr
+                    islandHideMethod = hideMethod
+                    log("Connected to native IslandServiceManager! hideMethod=${hideMethod != null}")
+                    // 同步当前状态
+                    if (config.linkLiquidIsland && (temporarilySuppressed || isMorphOrbAttached)) {
+                        setNativeSmartIslandHidden(true)
+                    }
+                }
+            }.onFailure {
+                log("IslandServiceManager bind reflection failed: ${it.message}")
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            islandServiceManager = null
+            islandHideMethod = null
+            islandServiceBound = false
+            // 2 秒后自动重连
+            mainHandler.postDelayed({ appCtx?.let { bindNativeIslandService(it) } }, 2000L)
+        }
+    }
+    private val smartIslandHoldAlphaRunnable = object : Runnable {
+        override fun run() {
+            if (!smartIslandHiddenByOrb) return
+            val root = findSmartIslandRootView()
+            if (root != null && root.alpha > 0.02f) {
+                root.alpha = 0f
+            }
+            mainHandler.postDelayed(this, 100L)
+        }
+    }
+
     fun init(context: Context) {
         if (initialized) return
         initialized = true
@@ -114,11 +191,69 @@ object SystemUiIslandController {
         mainHandler.post {
             loadConfigFromBestSource(ctx)
             registerReceivers(ctx)
+            registerOrbActiveObserver(ctx)
             registerDisplayStateMonitor(ctx)
+            bindNativeIslandService(ctx)
             ensureCapsuleAttached()
             applyLayoutAndVisibility()
             reportActiveToSelf(ctx)
-            log("SystemUI native Dynamic Island initialized (w=${config.widthDp}, h=${config.heightDp}, glow=${config.glowEnabled}, aod=${config.aodEnabled})")
+            log("SystemUI native Dynamic Island initialized (w=${config.widthDp}, h=${config.heightDp}, glow=${config.glowEnabled}, aod=${config.aodEnabled}, linkLiquid=${config.linkLiquidIsland})")
+        }
+    }
+
+    private fun bindNativeIslandService(ctx: Context) {
+        if (islandServiceBound && islandServiceManager != null) return
+        runCatching {
+            val intent = Intent().apply {
+                component = ComponentName("com.vivo.systemuiplugin", "com.vivo.island.IslandService")
+            }
+            val ok = ctx.bindService(intent, islandServiceConnection, Context.BIND_AUTO_CREATE)
+            islandServiceBound = ok
+            log("bindService(com.vivo.island.IslandService) -> $ok")
+        }.onFailure {
+            log("bindNativeIslandService failed: ${it.message}")
+        }
+    }
+
+    private fun setNativeSmartIslandHidden(hide: Boolean) {
+        if (hide == nativeIslandHidden && islandServiceManager != null) return
+        val ctx = appCtx
+        if (islandServiceManager == null && ctx != null) {
+            bindNativeIslandService(ctx)
+            return
+        }
+        val mgr = islandServiceManager ?: return
+        val method = islandHideMethod ?: return
+        runCatching {
+            method.invoke(mgr, hide)
+            nativeIslandHidden = hide
+            log("Native SmartIsland (LiquidVivo) hideIslandForScreenSharingPrivate($hide) -> OK")
+        }.onFailure {
+            log("setNativeSmartIslandHidden($hide) failed: ${it.message}")
+        }
+    }
+
+    private fun registerOrbActiveObserver(ctx: Context) {
+        runCatching {
+            val uri = Settings.System.getUriFor(OrbConfig.SYSTEM_SETTING_ORB_ACTIVE)
+            ctx.contentResolver.registerContentObserver(uri, false, object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    val raw = runCatching {
+                        Settings.System.getString(ctx.contentResolver, OrbConfig.SYSTEM_SETTING_ORB_ACTIVE)
+                    }.getOrNull().orEmpty()
+                    if (raw.startsWith("1:")) {
+                        if (!temporarilySuppressed) {
+                            temporarilySuppressed = true
+                            applyLayoutAndVisibility()
+                        }
+                    } else if (raw.startsWith("0:")) {
+                        if (temporarilySuppressed) {
+                            temporarilySuppressed = false
+                            applyLayoutAndVisibility()
+                        }
+                    }
+                }
+            })
         }
     }
 
@@ -278,6 +413,7 @@ object SystemUiIslandController {
             }
             OrbConfig.CMD_SUPPRESS -> {
                 temporarilySuppressed = intent.getBooleanExtra("suppressed", false)
+                appCtx?.let { OrbConfig.setOrbActiveSignal(it, temporarilySuppressed || isMorphOrbAttached) }
                 applyLayoutAndVisibility()
             }
             OrbConfig.CMD_PING -> {
@@ -367,16 +503,24 @@ object SystemUiIslandController {
         val lp = capsuleLp ?: return
         val ctx = appCtx ?: return
 
+        val isHaloOnlyOverlay = config.linkLiquidIsland && !isDozeAod
+        val activeGeo = if (isHaloOnlyOverlay) resolveActiveOrbGeo() else null
+        val drawW = activeGeo?.widthDp ?: config.widthDp
+        val drawH = activeGeo?.heightDp ?: config.heightDp
+        val drawTop = activeGeo?.topDp ?: config.topDp
+        val drawOffsetX = activeGeo?.offsetXDp ?: config.offsetXDp
+
         val padDp = computeGlowPaddingDp()
-        val targetW = dp(config.widthDp + padDp * 2f).toInt()
-        val targetH = dp(config.topDp + config.heightDp + padDp + 8f).toInt()
+        val targetW = dp(drawW + padDp * 2f).toInt()
+        val targetH = dp(drawTop + drawH + padDp + 8f).toInt()
         val (shiftX, shiftY) = if (isDozeAod && config.aodEnabled) aodShiftOffsetsPx[aodShiftIndex] else (0 to 0)
-        val targetX = dp(config.offsetXDp).toInt() + shiftX
+        val targetX = dp(drawOffsetX).toInt() + shiftX
         val targetY = shiftY
         val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        val targetFlags = if (isDozeAod) {
+        // AOD 熄屏或 LiquidVivo 透明流光外圈模式下，100% 触摸穿透不拦截任何手势
+        val targetFlags = if (isDozeAod || isHaloOnlyOverlay) {
             baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         } else {
             baseFlags
@@ -398,7 +542,39 @@ object SystemUiIslandController {
             isDozeAod -> config.aodEnabled && config.glowEnabled
             else -> true
         }
-        val shouldShow = config.enabled && allowInCurrentPowerState && !hideLand && !temporarilySuppressed && !isMorphOrbAttached && !isQuickPillAttached
+
+        val smartRoot = if (config.linkLiquidIsland) findSmartIslandRootView() else null
+        val isLiquidLinked = config.linkLiquidIsland
+
+        if (isLiquidLinked) {
+            // 统一交由 com.vivo.systemuiplugin:island 进程内的 SmartIslandLinkController 单引擎做帧级平滑融化/回弹，
+            // 不再同时调用 hideIslandForScreenSharingPrivate，彻底避免双引擎抢控导致的闪烁
+            if (nativeIslandHidden) {
+                setNativeSmartIslandHidden(false)
+            }
+            if (smartRoot != null) {
+                val wantHideSmart = !isDozeAod && !isScreenFullyOff && (temporarilySuppressed || isMorphOrbAttached)
+                if (wantHideSmart) {
+                    animateSmartIslandOut(smartRoot)
+                } else if (smartIslandHiddenByOrb) {
+                    animateSmartIslandIn(smartRoot, immediate = isScreenFullyOff || isDozeAod)
+                }
+            }
+        } else {
+            if (nativeIslandHidden) {
+                setNativeSmartIslandHidden(false)
+            }
+            if (smartIslandHiddenByOrb) {
+                findSmartIslandRootView()?.let { animateSmartIslandIn(it, immediate = true) }
+                smartIslandHiddenByOrb = false
+                mainHandler.removeCallbacks(smartIslandHoldAlphaRunnable)
+            }
+        }
+
+        // 开启 LiquidVivo 联动时：亮屏日常改为「透明镂空流光外圈（100% 触摸穿透）」套在 LiquidVivo 胶囊边缘；
+        // 熄屏 AOD 光环仍独立工作；关闭光线开关时自动隐藏外圈
+        val allowOwnCapsule = if (isHaloOnlyOverlay) config.glowEnabled else true
+        val shouldShow = config.enabled && allowOwnCapsule && allowInCurrentPowerState && !hideLand && !temporarilySuppressed && !isMorphOrbAttached && !isQuickPillAttached
         if (shouldShow) {
             if (isDozeAod) {
                 view.animate().cancel()
@@ -410,9 +586,223 @@ object SystemUiIslandController {
                 animateCapsuleIn(view)
             }
         } else {
-            animateCapsuleOut(view, immediate = hideLand || !config.enabled || isScreenFullyOff || isDozeAod)
+            animateCapsuleOut(view, immediate = hideLand || !config.enabled || !allowOwnCapsule || isScreenFullyOff || isDozeAod)
         }
         view.onConfigUpdated()
+    }
+
+    /**
+     * 在 com.android.systemui 同进程内查找 LiquidVivo / OriginOS 原生 SmartIsland 根视图
+     */
+    private fun findSmartIslandRootView(): View? {
+        return runCatching {
+            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
+            val instance = wmgClass.getMethod("getInstance").invoke(null) ?: return null
+            val viewsField = wmgClass.getDeclaredField("mViews").apply { isAccessible = true }
+            val paramsField = wmgClass.getDeclaredField("mParams").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val views = viewsField.get(instance) as? List<View> ?: return null
+            @Suppress("UNCHECKED_CAST")
+            val params = paramsField.get(instance) as? List<WindowManager.LayoutParams> ?: return null
+            val count = minOf(views.size, params.size)
+            for (i in count - 1 downTo 0) {
+                val title = params[i].title?.toString().orEmpty()
+                if (title.contains("SmartIsland", ignoreCase = true) && !title.contains("AIOrb")) {
+                    val v = views[i]
+                    if (v.isAttachedToWindow) return v
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    /**
+     * 测量 LiquidVivo / SmartIsland 当前实际显示的胶囊尺寸与屏幕坐标（兼容常驻小胶囊 & 音乐/通知加宽胶囊）
+     */
+    private fun measureSmartIslandGeo(root: View): SmartIslandGeo {
+        val ctx = appCtx
+        val dm = ctx?.resources?.displayMetrics
+        val density = dm?.density ?: 3f
+        val screenW = (dm?.widthPixels ?: 1080).toFloat()
+        val halfW = screenW * 0.5f
+
+        val fallback = SmartIslandGeo(
+            widthDp = 84f,
+            heightDp = 30f,
+            topDp = 4f,
+            offsetXDp = 0f,
+            centerXPx = halfW,
+            centerYPx = (4f + 15f) * density
+        )
+
+        val loc = IntArray(2)
+        var bestScore = Float.NEGATIVE_INFINITY
+        var bestGeo: SmartIslandGeo? = null
+
+        fun scan(v: View, depth: Int) {
+            if (depth > 8 || v.visibility != View.VISIBLE || v.alpha < 0.05f) return
+            val w = v.width
+            val h = v.height
+            if (w > 0 && h > 0) {
+                val wDp = w / density
+                val hDp = h / density
+                if (wDp in 52f..(screenW / density * 0.86f) && hDp in 18f..115f) {
+                    v.getLocationOnScreen(loc)
+                    val left = loc[0].toFloat()
+                    val top = loc[1].toFloat()
+                    val cx = left + w * 0.5f
+                    val cy = top + h * 0.5f
+                    val centerErrDp = abs(cx - halfW) / density
+                    if (centerErrDp < 48f && top >= -8f && top < 45f * density) {
+                        val hasBg = v.background != null
+                        val hasClip = v.clipToOutline
+                        // 偏好真正有背景/裁剪圆角的胶囊主体，且高度贴合灵动岛常规区间
+                        val score = (if (hasBg) 40f else 0f) +
+                            (if (hasClip) 35f else 0f) +
+                            (depth * 2f) -
+                            centerErrDp * 1.5f -
+                            abs(hDp - 32f) * 0.4f
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestGeo = SmartIslandGeo(
+                                widthDp = wDp.coerceIn(68f, 190f),
+                                heightDp = hDp.coerceIn(20f, 52f),
+                                topDp = (top / density).coerceIn(0f, 32f),
+                                offsetXDp = ((cx - halfW) / density).coerceIn(-48f, 48f),
+                                centerXPx = cx,
+                                centerYPx = cy
+                            )
+                        }
+                    }
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    scan(v.getChildAt(i), depth + 1)
+                }
+            }
+        }
+
+        runCatching { scan(root, 0) }
+        val resolved = bestGeo ?: lastSmartIslandGeo ?: fallback
+        lastSmartIslandGeo = resolved
+        return resolved
+    }
+
+    private fun syncSmartIslandGeoToSettings(root: View): SmartIslandGeo {
+        val geo = measureSmartIslandGeo(root)
+        val ctx = appCtx ?: return geo
+        runCatching {
+            val encoded = "${geo.widthDp},${geo.heightDp},${geo.topDp},${geo.offsetXDp}"
+            Settings.System.putString(ctx.contentResolver, OrbConfig.SYSTEM_SETTING_SMART_ISLAND_RECT, encoded)
+        }
+        return geo
+    }
+
+    private fun resolveActiveOrbGeo(): SmartIslandGeo {
+        val density = appCtx?.resources?.displayMetrics?.density ?: 3f
+        val screenW = (appCtx?.resources?.displayMetrics?.widthPixels ?: 1080).toFloat()
+        if (config.linkLiquidIsland) {
+            val root = findSmartIslandRootView()
+            if (root != null) {
+                return syncSmartIslandGeoToSettings(root)
+            }
+            val parsed = runCatching {
+                val raw = appCtx?.contentResolver?.let {
+                    Settings.System.getString(it, OrbConfig.SYSTEM_SETTING_SMART_ISLAND_RECT)
+                }
+                if (!raw.isNullOrBlank()) {
+                    val parts = raw.split(",")
+                    if (parts.size == 4) FloatArray(4) { i -> parts[i].toFloat() } else null
+                } else null
+            }.getOrNull()
+            if (parsed != null) {
+                val cx = screenW * 0.5f + parsed[3] * density
+                val cy = (parsed[2] + parsed[1] * 0.5f) * density
+                return SmartIslandGeo(parsed[0], parsed[1], parsed[2], parsed[3], cx, cy)
+            }
+            return SmartIslandGeo(84f, 30f, 4f, 0f, screenW * 0.5f, 19f * density)
+        }
+        val cx = screenW * 0.5f + config.offsetXDp * density
+        val cy = (config.topDp + config.heightDp * 0.5f) * density
+        return SmartIslandGeo(config.widthDp, config.heightDp, config.topDp, config.offsetXDp, cx, cy)
+    }
+
+    private fun animateSmartIslandOut(root: View) {
+        smartIslandRestoreGuard?.let { mainHandler.removeCallbacks(it) }
+        smartIslandRestoreGuard = null
+        if (smartIslandHiddenByOrb && root.alpha <= 0.02f) return
+
+        val geo = syncSmartIslandGeoToSettings(root)
+        val rootLoc = IntArray(2)
+        root.getLocationOnScreen(rootLoc)
+        root.pivotX = (geo.centerXPx - rootLoc[0]).coerceIn(0f, max(1f, root.width.toFloat()))
+        root.pivotY = (geo.centerYPx - rootLoc[1]).coerceIn(0f, max(1f, root.height.toFloat()))
+
+        smartIslandHiddenByOrb = true
+        root.animate().cancel()
+        root.animate()
+            .alpha(0f)
+            .scaleX(1.18f)
+            .scaleY(1.24f)
+            .setDuration(155L)
+            .withEndAction {
+                if (smartIslandHiddenByOrb) {
+                    root.alpha = 0f
+                }
+            }
+            .start()
+        mainHandler.removeCallbacks(smartIslandHoldAlphaRunnable)
+        mainHandler.postDelayed(smartIslandHoldAlphaRunnable, 170L)
+    }
+
+    private fun animateSmartIslandIn(root: View, immediate: Boolean = false) {
+        smartIslandHiddenByOrb = false
+        mainHandler.removeCallbacks(smartIslandHoldAlphaRunnable)
+        smartIslandRestoreGuard?.let { mainHandler.removeCallbacks(it) }
+        smartIslandRestoreGuard = null
+        root.animate().cancel()
+
+        if (immediate) {
+            root.alpha = 1f
+            root.scaleX = 1f
+            root.scaleY = 1f
+            return
+        }
+
+        val geo = lastSmartIslandGeo ?: measureSmartIslandGeo(root)
+        val rootLoc = IntArray(2)
+        root.getLocationOnScreen(rootLoc)
+        root.pivotX = (geo.centerXPx - rootLoc[0]).coerceIn(0f, max(1f, root.width.toFloat()))
+        root.pivotY = (geo.centerYPx - rootLoc[1]).coerceIn(0f, max(1f, root.height.toFloat()))
+
+        if (root.alpha < 0.05f) {
+            root.alpha = 0.02f
+            root.scaleX = 1.16f
+            root.scaleY = 1.20f
+        }
+        root.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(260L)
+            .setInterpolator(OvershootInterpolator(1.35f))
+            .withEndAction {
+                root.alpha = 1f
+                root.scaleX = 1f
+                root.scaleY = 1f
+            }
+            .start()
+
+        val guard = Runnable {
+            if (!smartIslandHiddenByOrb) {
+                root.alpha = 1f
+                root.scaleX = 1f
+                root.scaleY = 1f
+            }
+        }
+        smartIslandRestoreGuard = guard
+        mainHandler.postDelayed(guard, 600L)
     }
 
     private fun animateCapsuleIn(view: IslandCapsuleView) {
@@ -463,10 +853,13 @@ object SystemUiIslandController {
      */
     private fun playTimedOrbMorph(durationMs: Long) {
         hideMorphRunnable?.let { mainHandler.removeCallbacks(it) }
+        val geo = resolveActiveOrbGeo()
+        val isLinked = config.linkLiquidIsland
+        appCtx?.let { OrbConfig.setOrbActiveSignal(it, true) }
         ensureMorphOrbAttached()
         morphOrbView?.apply {
-            applyIslandGeometry(config.widthDp, config.heightDp, config.topDp, config.offsetXDp)
-            keepCapsuleAtZero = config.enabled
+            applyIslandGeometry(geo.widthDp, geo.heightDp, geo.topDp, geo.offsetXDp)
+            keepCapsuleAtZero = config.enabled && !isLinked
             setDemoVoiceSimulation(true)
             show()
             post { applyLayoutAndVisibility() }
@@ -484,10 +877,13 @@ object SystemUiIslandController {
     private fun showPersistentOrb(voicePulse: Boolean) {
         hideMorphRunnable?.let { mainHandler.removeCallbacks(it) }
         hideMorphRunnable = null
+        val geo = resolveActiveOrbGeo()
+        val isLinked = config.linkLiquidIsland
+        appCtx?.let { OrbConfig.setOrbActiveSignal(it, true) }
         ensureMorphOrbAttached()
         morphOrbView?.apply {
-            applyIslandGeometry(config.widthDp, config.heightDp, config.topDp, config.offsetXDp)
-            keepCapsuleAtZero = config.enabled
+            applyIslandGeometry(geo.widthDp, geo.heightDp, geo.topDp, geo.offsetXDp)
+            keepCapsuleAtZero = config.enabled && !isLinked
             setDemoVoiceSimulation(voicePulse)
             show()
             post { applyLayoutAndVisibility() }
@@ -512,6 +908,7 @@ object SystemUiIslandController {
                 hideWatchdogRunnable = null
                 // 先启动灵动岛回弹展开动画，下一帧再移除光球窗口，彻底消除闪烁空窗
                 isMorphOrbAttached = false
+                appCtx?.let { OrbConfig.setOrbActiveSignal(it, temporarilySuppressed) }
                 applyLayoutAndVisibility()
                 val view = capsuleView
                 if (view != null) {
@@ -523,10 +920,15 @@ object SystemUiIslandController {
         }
         val watchdog = Runnable { finishRestore() }
         hideWatchdogRunnable = watchdog
-        mainHandler.postDelayed(watchdog, 680L)
-        orb.hide {
-            finishRestore()
-        }
+        mainHandler.postDelayed(watchdog, 620L)
+        orb.hide(
+            onPreRestore = {
+                appCtx?.let { OrbConfig.setOrbActiveSignal(it, temporarilySuppressed) }
+            },
+            onEnd = {
+                finishRestore()
+            }
+        )
     }
 
     private fun ensureMorphOrbAttached() {
@@ -822,10 +1224,15 @@ object SystemUiIslandController {
 
         private val pillRect = RectF()
         private val glowRect = RectF()
+        private val innerClipPath = Path()
         private val shaderMatrix = Matrix()
         private var cachedSweep: SweepGradient? = null
         private var cachedSweepCx = -1f
         private var cachedSweepCy = -1f
+        private var cachedMonoSweep: SweepGradient? = null
+        private var cachedMonoColor = 0
+        private var cachedMonoCx = -1f
+        private var cachedMonoCy = -1f
 
         private var downX = 0f
         private var downY = 0f
@@ -847,6 +1254,7 @@ object SystemUiIslandController {
 
         fun onConfigUpdated() {
             cachedSweep = null
+            cachedMonoSweep = null
             invalidate()
         }
 
@@ -878,12 +1286,46 @@ object SystemUiIslandController {
             }
         }
 
+        private fun ensureMonoFlowShader(cx: Float, cy: Float, baseColor: Int): SweepGradient {
+            val existing = cachedMonoSweep
+            if (existing != null && cachedMonoColor == baseColor &&
+                abs(cx - cachedMonoCx) < 0.5f && abs(cy - cachedMonoCy) < 0.5f
+            ) {
+                return existing
+            }
+            val rgb = baseColor and 0x00FFFFFF
+            fun withAlpha(a: Float): Int = ((a * 255f).toInt().coerceIn(0, 255) shl 24) or rgb
+            // 双光束液态彗星拖尾：柔和底光 + 两道对称高亮流光沿胶囊边缘丝滑游走
+            val colors = intArrayOf(
+                withAlpha(0.18f),
+                withAlpha(0.48f),
+                withAlpha(1.00f),
+                withAlpha(0.52f),
+                withAlpha(0.16f),
+                withAlpha(0.38f),
+                withAlpha(0.95f),
+                withAlpha(0.42f),
+                withAlpha(0.18f)
+            )
+            val positions = floatArrayOf(
+                0.00f, 0.10f, 0.22f, 0.34f, 0.50f, 0.62f, 0.74f, 0.86f, 1.00f
+            )
+            return SweepGradient(cx, cy, colors, positions).also {
+                cachedMonoSweep = it
+                cachedMonoColor = baseColor
+                cachedMonoCx = cx
+                cachedMonoCy = cy
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val pw = dp(config.widthDp)
-            val ph = dp(config.heightDp)
+            val isHaloOnly = config.linkLiquidIsland && !isDozeAod
+            val geo = if (isHaloOnly) resolveActiveOrbGeo() else null
+            val pw = dp(geo?.widthDp ?: config.widthDp)
+            val ph = dp(geo?.heightDp ?: config.heightDp)
             val left = (width - pw) * 0.5f
-            val top = dp(config.topDp)
+            val top = dp(geo?.topDp ?: config.topDp)
             pillRect.set(left, top, left + pw, top + ph)
             val r = ph * 0.5f
 
@@ -908,10 +1350,27 @@ object SystemUiIslandController {
                     sweep.setLocalMatrix(shaderMatrix)
                     glowPaint.shader = sweep
                     glowPaint.color = Color.WHITE
+                } else if (config.glowBreathe && !isDozeAod) {
+                    // 单色/纯白流动光束模式：双高光彗星沿灵动岛边缘连续旋转流动
+                    val monoSweep = ensureMonoFlowShader(cx, cy, config.glowColor)
+                    val angle = (nowSec * 72f) % 360f
+                    shaderMatrix.setRotate(angle, cx, cy)
+                    monoSweep.setLocalMatrix(shaderMatrix)
+                    glowPaint.shader = monoSweep
+                    glowPaint.color = Color.WHITE
                 } else {
                     glowPaint.shader = null
                     glowPaint.color = config.glowColor
                 }
+
+                // 联动 LiquidVivo 透明流光外圈模式：彻底镂空胶囊内部，100% 透出 LiquidVivo 原生内容与动画
+                val saved = if (isHaloOnly) {
+                    canvas.save().also {
+                        innerClipPath.reset()
+                        innerClipPath.addRoundRect(pillRect, r, r, Path.Direction.CW)
+                        canvas.clipOutPath(innerClipPath)
+                    }
+                } else -1
 
                 // 1a. 外围 5 层指数衰减羽化氛围光晕
                 val maxSpread = dp(2.5f + intensity * 7.0f) + borderW * 0.9f
@@ -933,8 +1392,10 @@ object SystemUiIslandController {
                     canvas.drawRoundRect(glowRect, rr, rr, glowPaint)
                 }
 
-                // 2. 纯黑灵动岛主体胶囊（AMOLED 纯黑像素 0 功耗）
-                canvas.drawRoundRect(pillRect, r, r, fillPaint)
+                // 2. 非联动模式下才绘制纯黑灵动岛主体胶囊（联动模式保持中间完全透明镂空）
+                if (!isHaloOnly) {
+                    canvas.drawRoundRect(pillRect, r, r, fillPaint)
+                }
 
                 // 3. 紧贴灵动岛边缘的清晰发光环绕光线（粗细由 borderWidthDp 实时控制）
                 val ringOffset = borderW * 0.45f
@@ -948,15 +1409,21 @@ object SystemUiIslandController {
                 )
                 canvas.drawRoundRect(glowRect, r + ringOffset, r + ringOffset, glowPaint)
 
-                // 3b. 光线中心高光细丝（AOD 下柔化，亮屏时增强灯管立体通透感）
+                // 3b. 光线中心高光细丝（流光模式下保留当前流动着色器，避免盖掉流动明暗层次）
                 if (borderW >= dp(1.4f)) {
-                    glowPaint.shader = null
-                    glowPaint.color = Color.WHITE
-                    glowPaint.strokeWidth = max(dp(0.6f), borderW * 0.28f)
-                    glowPaint.alpha = (0.42f * breathe * aodDim * 255f).toInt().coerceIn(18, 140)
+                    if (config.glowMode == OrbConfig.GLOW_MODE_RAINBOW || !config.glowBreathe || isDozeAod) {
+                        glowPaint.shader = null
+                        glowPaint.color = Color.WHITE
+                    }
+                    glowPaint.strokeWidth = max(dp(0.6f), borderW * 0.30f)
+                    glowPaint.alpha = (0.55f * breathe * aodDim * 255f).toInt().coerceIn(22, 180)
                     canvas.drawRoundRect(glowRect, r + ringOffset, r + ringOffset, glowPaint)
                 }
-            } else {
+
+                if (saved != -1) {
+                    canvas.restoreToCount(saved)
+                }
+            } else if (!isHaloOnly) {
                 // 未开启环绕光线时：纯黑灵动岛主体胶囊 + 暗钛玻璃微亮边
                 canvas.drawRoundRect(pillRect, r, r, fillPaint)
                 val halfStroke = rimPaint.strokeWidth * 0.5f

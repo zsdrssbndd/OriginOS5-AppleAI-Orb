@@ -19,6 +19,8 @@ object OrbConfig {
     const val PREF_ROUTE_NAME = "apple_ai_orb_route"
     const val SYSTEM_SETTING_ROUTE_KEY = "aiorb_route_v12"
     const val SYSTEM_SETTING_AUTO_LIVE_TS = "aiorb_auto_live_ts"
+    const val SYSTEM_SETTING_SMART_ISLAND_RECT = "aiorb_smart_island_rect"
+    const val SYSTEM_SETTING_ORB_ACTIVE = "aiorb_orb_active_state"
     private const val PREF_SECRET_NAME = "apple_ai_orb_prefs"
 
     const val AUTHORITY = "com.shibo.aiorb.config"
@@ -65,6 +67,7 @@ object OrbConfig {
     const val KEY_RESIDENT_ISLAND_ENABLED = "resident_island_enabled"
     const val KEY_RESIDENT_ISLAND_TAP_WAKE = "resident_island_tap_wake"
     const val KEY_RESIDENT_ISLAND_LANDSCAPE_HIDE = "resident_island_landscape_hide"
+    const val KEY_LINK_LIQUID_ISLAND = "island_link_liquid"
 
     // 灵动岛自由调节参数
     const val KEY_ISLAND_WIDTH_DP = "island_width_dp"
@@ -102,6 +105,7 @@ object OrbConfig {
         val enabled: Boolean = true,
         val tapWake: Boolean = true,
         val landscapeHide: Boolean = true,
+        val linkLiquidIsland: Boolean = true,
         val widthDp: Float = DEFAULT_ISLAND_WIDTH_DP,
         val heightDp: Float = DEFAULT_ISLAND_HEIGHT_DP,
         val topDp: Float = DEFAULT_ISLAND_TOP_DP,
@@ -125,6 +129,7 @@ object OrbConfig {
             put(KEY_RESIDENT_ISLAND_ENABLED, enabled)
             put(KEY_RESIDENT_ISLAND_TAP_WAKE, tapWake)
             put(KEY_RESIDENT_ISLAND_LANDSCAPE_HIDE, landscapeHide)
+            put(KEY_LINK_LIQUID_ISLAND, linkLiquidIsland)
             put(KEY_ISLAND_WIDTH_DP, widthDp.toDouble())
             put(KEY_ISLAND_HEIGHT_DP, heightDp.toDouble())
             put(KEY_ISLAND_TOP_DP, topDp.toDouble())
@@ -150,6 +155,7 @@ object OrbConfig {
                 enabled = obj.optBoolean(KEY_RESIDENT_ISLAND_ENABLED, true),
                 tapWake = obj.optBoolean(KEY_RESIDENT_ISLAND_TAP_WAKE, true),
                 landscapeHide = obj.optBoolean(KEY_RESIDENT_ISLAND_LANDSCAPE_HIDE, true),
+                linkLiquidIsland = obj.optBoolean(KEY_LINK_LIQUID_ISLAND, true),
                 widthDp = obj.optDouble(KEY_ISLAND_WIDTH_DP, DEFAULT_ISLAND_WIDTH_DP.toDouble()).toFloat().coerceIn(68f, 190f),
                 heightDp = obj.optDouble(KEY_ISLAND_HEIGHT_DP, DEFAULT_ISLAND_HEIGHT_DP.toDouble()).toFloat().coerceIn(20f, 50f),
                 topDp = obj.optDouble(KEY_ISLAND_TOP_DP, DEFAULT_ISLAND_TOP_DP.toDouble()).toFloat().coerceIn(0f, 32f),
@@ -184,6 +190,7 @@ object OrbConfig {
             enabled = rp.getBoolean(KEY_RESIDENT_ISLAND_ENABLED, true),
             tapWake = rp.getBoolean(KEY_RESIDENT_ISLAND_TAP_WAKE, true),
             landscapeHide = rp.getBoolean(KEY_RESIDENT_ISLAND_LANDSCAPE_HIDE, true),
+            linkLiquidIsland = rp.getBoolean(KEY_LINK_LIQUID_ISLAND, true),
             widthDp = rp.getFloat(KEY_ISLAND_WIDTH_DP, DEFAULT_ISLAND_WIDTH_DP).coerceIn(68f, 190f),
             heightDp = rp.getFloat(KEY_ISLAND_HEIGHT_DP, DEFAULT_ISLAND_HEIGHT_DP).coerceIn(20f, 50f),
             topDp = rp.getFloat(KEY_ISLAND_TOP_DP, DEFAULT_ISLAND_TOP_DP).coerceIn(0f, 32f),
@@ -223,12 +230,14 @@ object OrbConfig {
                 Settings.System.putString(context.contentResolver, SYSTEM_SETTING_ROUTE_KEY, jsonStr)
             }
         }
-        runCatching {
-            val intent = Intent(ACTION_ISLAND_CONFIG_CHANGED).apply {
-                setPackage("com.android.systemui")
-                putExtra(EXTRA_CONFIG_JSON, jsonStr)
+        for (targetPkg in arrayOf("com.android.systemui", "com.vivo.systemuiplugin")) {
+            runCatching {
+                val intent = Intent(ACTION_ISLAND_CONFIG_CHANGED).apply {
+                    setPackage(targetPkg)
+                    putExtra(EXTRA_CONFIG_JSON, jsonStr)
+                }
+                context.sendBroadcast(intent)
             }
-            context.sendBroadcast(intent)
         }
     }
 
@@ -237,13 +246,22 @@ object OrbConfig {
         cmd: String,
         extraBuilder: (Intent.() -> Unit)? = null
     ) {
-        runCatching {
-            val intent = Intent(ACTION_ISLAND_COMMAND).apply {
-                setPackage("com.android.systemui")
-                putExtra(EXTRA_CMD, cmd)
-                extraBuilder?.invoke(this)
+        for (targetPkg in arrayOf("com.android.systemui", "com.vivo.systemuiplugin")) {
+            runCatching {
+                val intent = Intent(ACTION_ISLAND_COMMAND).apply {
+                    setPackage(targetPkg)
+                    putExtra(EXTRA_CMD, cmd)
+                    extraBuilder?.invoke(this)
+                }
+                context.sendBroadcast(intent)
             }
-            context.sendBroadcast(intent)
+        }
+    }
+
+    fun setOrbActiveSignal(context: Context, active: Boolean) {
+        runCatching {
+            val value = "${if (active) 1 else 0}:${System.currentTimeMillis()}"
+            Settings.System.putString(context.contentResolver, SYSTEM_SETTING_ORB_ACTIVE, value)
         }
     }
 
@@ -368,6 +386,14 @@ object OrbConfig {
 
     fun setResidentIslandLandscapeHide(context: Context, enabled: Boolean) {
         routePrefs(context).edit().putBoolean(KEY_RESIDENT_ISLAND_LANDSCAPE_HIDE, enabled).commit()
+        publishAndNotifyIsland(context)
+    }
+
+    fun isLinkLiquidIslandEnabled(context: Context): Boolean =
+        routePrefs(context).getBoolean(KEY_LINK_LIQUID_ISLAND, true)
+
+    fun setLinkLiquidIslandEnabled(context: Context, enabled: Boolean) {
+        routePrefs(context).edit().putBoolean(KEY_LINK_LIQUID_ISLAND, enabled).commit()
         publishAndNotifyIsland(context)
     }
 

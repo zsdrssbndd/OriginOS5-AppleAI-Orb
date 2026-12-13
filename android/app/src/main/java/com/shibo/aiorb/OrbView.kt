@@ -325,6 +325,8 @@ class OrbView @JvmOverloads constructor(
 
     private var isShowing: Boolean = false
     private var pendingHideEnd: (() -> Unit)? = null
+    private var pendingPreRestore: (() -> Unit)? = null
+    private var preRestoreFired: Boolean = false
 
     init {
         isClickable = false
@@ -399,6 +401,8 @@ class OrbView @JvmOverloads constructor(
 
     fun show() {
         pendingHideEnd = null
+        pendingPreRestore = null
+        preRestoreFired = false
         smoothDarkMode = if (resolveIsDark()) 1f else 0f
         if (!isShowing && progY <= 0.02f) {
             animTimeSec = 0.12f
@@ -424,23 +428,26 @@ class OrbView @JvmOverloads constructor(
         postInvalidateOnAnimation()
     }
 
-    fun hide(onEnd: (() -> Unit)? = null) {
+    fun hide(onPreRestore: (() -> Unit)? = null, onEnd: (() -> Unit)? = null) {
         demoVoiceSimulation = false
         if (!isShowing && progX <= 0.004f && progY <= 0.004f) {
             resetImmediate()
             invalidate()
+            onPreRestore?.invoke()
             onEnd?.invoke()
             return
         }
         isShowing = false
         targetVoiceAmp = 0f
         isGenerating = false
+        pendingPreRestore = onPreRestore
+        preRestoreFired = false
         pendingHideEnd = onEnd
         target = 0f
-        stiffnessY = 390f
-        dampingRatioY = 0.80f
-        stiffnessX = 340f
-        dampingRatioX = 0.82f
+        stiffnessY = 480f
+        dampingRatioY = 0.86f
+        stiffnessX = 440f
+        dampingRatioX = 0.88f
         lastFrameMs = SystemClock.uptimeMillis()
         postInvalidateOnAnimation()
     }
@@ -460,6 +467,8 @@ class OrbView @JvmOverloads constructor(
         smoothVoiceMix = 0f
         isGenerating = false
         pendingHideEnd = null
+        pendingPreRestore = null
+        preRestoreFired = false
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -494,9 +503,18 @@ class OrbView @JvmOverloads constructor(
         }
 
         if (!isShowing && target == 0f) {
-            if ((progY <= 0.005f && progX <= 0.005f && abs(velY) < 0.07f) || (progY < 0f && progX < 0f)) {
+            // 光球缩回至接近胶囊轮廓（progY <= 0.20）时提前通知 LiquidVivo 灵动岛原地接棒，彻底消除收尾空白真空期
+            if (!preRestoreFired && progY <= 0.20f) {
+                preRestoreFired = true
+                val preCb = pendingPreRestore
+                pendingPreRestore = null
+                preCb?.invoke()
+            }
+            if ((progY <= 0.008f && progX <= 0.008f && abs(velY) < 0.12f) || (progY < 0f && progX < 0f)) {
+                val preCb = if (!preRestoreFired) pendingPreRestore else null
                 val cb = pendingHideEnd
                 resetImmediate()
+                preCb?.invoke()
                 cb?.invoke()
                 return
             }
@@ -532,8 +550,12 @@ class OrbView @JvmOverloads constructor(
 
         val alphaVis = if (keepCapsuleAtZero) {
             if (isShowing || target > 0f || progY > 0.002f || progX > 0.002f) 1f else 0f
+        } else if (isShowing) {
+            // 展开第 0 帧即 100% 实心覆盖胶囊，杜绝展开初期的半透明虚影断层
+            1f
         } else {
-            (max(progX, progY) * 5.2f).coerceIn(0f, 1f)
+            // 收起过程保持实心缩回胶囊轮廓，仅在最后 14% 与已接棒的 LiquidVivo 灵动岛交叉淡出
+            (max(progX, progY) / 0.14f).coerceIn(0f, 1f)
         }
         if (alphaVis > 0.001f) {
             var topAnchorPx = dp(pillTopDp)

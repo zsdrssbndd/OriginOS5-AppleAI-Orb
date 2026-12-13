@@ -29,6 +29,7 @@ class CopilotHook : XposedModule() {
         private const val TAG = "AIOrb"
         private const val SELF_PKG = "com.shibo.aiorb"
         private const val SYSTEMUI_PKG = "com.android.systemui"
+        private const val SYSTEMUI_PLUGIN_PKG = "com.vivo.systemuiplugin"
         private const val TARGET_PKG = "com.vivo.ai.copilot"
         private const val GOOGLE_APP_PKG = "com.google.android.googlequicksearchbox"
         private const val ROBIN_MAIN_ACTIVITY =
@@ -62,9 +63,25 @@ class CopilotHook : XposedModule() {
         handler.post(block)
     }
 
+    override fun onPackageLoaded(param: XposedModuleInterface.PackageLoadedParam) {
+        val pkg = param.packageName
+        val proc = currentProcessNameSafe()
+        if (pkg == SYSTEMUI_PLUGIN_PKG || proc.contains("systemuiplugin") || proc.contains(":island")) {
+            logMsg("onPackageLoaded matched island host: pkg=$pkg, proc=$proc")
+            hookSystemUiPluginSmartIsland()
+        }
+    }
+
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         val pkg = param.packageName
         val cl = param.classLoader
+        val proc = currentProcessNameSafe()
+
+        if (pkg == SYSTEMUI_PLUGIN_PKG || proc.contains("systemuiplugin") || proc.contains(":island")) {
+            logMsg("onPackageReady matched island host: pkg=$pkg, proc=$proc")
+            hookSystemUiPluginSmartIsland()
+            return
+        }
 
         when (pkg) {
             SELF_PKG -> hookSelfActivationCheck(cl)
@@ -72,6 +89,14 @@ class CopilotHook : XposedModule() {
             TARGET_PKG -> hookXiaoVCopilot(cl)
             GOOGLE_APP_PKG -> hookGoogleAppGeminiLive()
         }
+    }
+
+    private fun currentProcessNameSafe(): String {
+        return runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                Application.getProcessName()
+            } else ""
+        }.getOrDefault("")
     }
 
     /**
@@ -189,6 +214,44 @@ class CopilotHook : XposedModule() {
                     }
                 }
             }, 800L)
+        }
+    }
+
+    @Volatile
+    private var smartIslandHookInstalled = false
+
+    /**
+     * 注入 com.vivo.systemuiplugin（含 :island 进程），直接控制 LiquidVivo / OriginOS 原生 SmartIsland 联动动画
+     */
+    private fun hookSystemUiPluginSmartIsland() {
+        if (smartIslandHookInstalled) return
+        smartIslandHookInstalled = true
+        val proc = currentProcessNameSafe()
+        logMsg("Hooking SystemUIPlugin ($SYSTEMUI_PLUGIN_PKG, proc=$proc) for LiquidVivo SmartIsland link")
+        runCatching {
+            val onCreate = Application::class.java.getDeclaredMethod("onCreate")
+            hook(onCreate).intercept { chain ->
+                val result = chain.proceed()
+                val app = chain.thisObject as? Application
+                if (app != null) {
+                    SmartIslandLinkController.init(app)
+                }
+                result
+            }
+        }.onFailure { logMsg("hook SystemUIPlugin Application.onCreate failed: ${it.message}") }
+
+        postToMain {
+            val tryInit = Runnable {
+                runCatching {
+                    val atCls = Class.forName("android.app.ActivityThread")
+                    val app = atCls.getMethod("currentApplication").invoke(null) as? Application
+                    if (app != null) {
+                        SmartIslandLinkController.init(app)
+                    }
+                }
+            }
+            Handler(Looper.getMainLooper()).postDelayed(tryInit, 250L)
+            Handler(Looper.getMainLooper()).postDelayed(tryInit, 1200L)
         }
     }
 

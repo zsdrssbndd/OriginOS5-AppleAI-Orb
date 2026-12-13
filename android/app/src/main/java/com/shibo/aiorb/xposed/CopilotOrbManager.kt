@@ -77,8 +77,37 @@ object CopilotOrbManager {
         return OrbConfig.IslandConfig()
     }
 
+    private fun applyEffectiveOrbGeometry(ctx: Context, orb: OrbView, ic: OrbConfig.IslandConfig) {
+        if (ic.linkLiquidIsland) {
+            val parsed = runCatching {
+                val raw = Settings.System.getString(ctx.contentResolver, OrbConfig.SYSTEM_SETTING_SMART_ISLAND_RECT)
+                if (!raw.isNullOrBlank()) {
+                    val parts = raw.split(",")
+                    if (parts.size == 4) {
+                        FloatArray(4) { idx -> parts[idx].toFloat() }
+                    } else null
+                } else null
+            }.getOrNull()
+            if (parsed != null) {
+                orb.applyIslandGeometry(parsed[0], parsed[1], parsed[2], parsed[3])
+            } else {
+                // 回退至实测 LiquidVivo SmartIsland 默认顶部居中胶囊坐标
+                orb.applyIslandGeometry(84f, 30f, 4f, 0f)
+            }
+            orb.keepCapsuleAtZero = false
+            return
+        }
+        orb.applyIslandGeometry(ic.widthDp, ic.heightDp, ic.topDp, ic.offsetXDp)
+        orb.keepCapsuleAtZero = ic.enabled
+    }
+
+    private var lastSuppressedSent: Boolean? = null
+
     private fun notifyIslandSuppressed(ctx: Context?, suppressed: Boolean) {
+        if (lastSuppressedSent == suppressed) return
+        lastSuppressedSent = suppressed
         val c = ctx ?: lastHostCtx ?: return
+        OrbConfig.setOrbActiveSignal(c, suppressed)
         OrbConfig.sendIslandCommand(c, OrbConfig.CMD_SUPPRESS) {
             putExtra("suppressed", suppressed)
         }
@@ -88,19 +117,18 @@ object CopilotOrbManager {
         val frame = decorView as? FrameLayout ?: return
         lastHostCtx = frame.context.applicationContext
         mainHandler.post {
+            notifyIslandSuppressed(frame.context, true)
             ensureCutoutFullLayout(frame)
             activeDecorRef = WeakReference(frame)
             val orb = ensureOrbChild(frame)
             ensureFrostedReplyCard(frame)
             val ic = readIslandConfig(frame.context)
-            orb.applyIslandGeometry(ic.widthDp, ic.heightDp, ic.topDp, ic.offsetXDp)
-            orb.keepCapsuleAtZero = ic.enabled
+            applyEffectiveOrbGeometry(frame.context, orb, ic)
             orb.bringToFront()
             orb.show()
             attachHarmonizeObserver(frame)
             scheduleHarmonize(frame)
             startStreamSync()
-            orb.post { notifyIslandSuppressed(frame.context, true) }
             Log.i(TAG, "OrbView + frosted white reply & reasoning card active")
         }
     }
@@ -117,8 +145,7 @@ object CopilotOrbManager {
             startStreamSync()
             if (!orb.isOrbVisible()) {
                 val ic = readIslandConfig(frame.context)
-                orb.applyIslandGeometry(ic.widthDp, ic.heightDp, ic.topDp, ic.offsetXDp)
-                orb.keepCapsuleAtZero = ic.enabled
+                applyEffectiveOrbGeometry(frame.context, orb, ic)
                 orb.show()
                 orb.post { notifyIslandSuppressed(frame.context, true) }
             }
@@ -139,10 +166,11 @@ object CopilotOrbManager {
                         notifyIslandSuppressed(orb.context, false)
                     }
                 }
-                mainHandler.postDelayed({ restoreIsland() }, 650L)
-                orb.hide {
-                    restoreIsland()
-                }
+                mainHandler.postDelayed({ restoreIsland() }, 550L)
+                orb.hide(
+                    onPreRestore = { restoreIsland() },
+                    onEnd = { restoreIsland() }
+                )
             } else {
                 notifyIslandSuppressed(null, false)
             }
