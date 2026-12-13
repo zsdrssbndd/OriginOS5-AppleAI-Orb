@@ -39,7 +39,7 @@ class CopilotHook : XposedModule() {
     }
 
     private data class RouteSnapshot(
-        val aiMode: String = OrbConfig.MODE_GEMINI,
+        val aiMode: String = OrbConfig.MODE_XIAOV,
         val autoFallback: Boolean = true,
         val hasDeepSeekKey: Boolean = false,
         val geminiVoiceOverlay: Boolean = false,
@@ -217,7 +217,7 @@ class CopilotHook : XposedModule() {
             if (!raw.isNullOrBlank()) {
                 val obj = JSONObject(raw)
                 return RouteSnapshot(
-                    aiMode = obj.optString(OrbConfig.KEY_AI_MODE, OrbConfig.MODE_GEMINI),
+                    aiMode = obj.optString(OrbConfig.KEY_AI_MODE, OrbConfig.MODE_XIAOV),
                     autoFallback = obj.optBoolean(OrbConfig.KEY_AUTO_FALLBACK, true),
                     hasDeepSeekKey = obj.optBoolean(OrbConfig.KEY_HAS_DEEPSEEK_KEY, false),
                     geminiVoiceOverlay = obj.optBoolean(OrbConfig.KEY_GEMINI_VOICE_OVERLAY, false),
@@ -235,7 +235,7 @@ class CopilotHook : XposedModule() {
                 null
             ) ?: return RouteSnapshot()
             RouteSnapshot(
-                aiMode = bundle.getString("ai_mode", OrbConfig.MODE_GEMINI),
+                aiMode = bundle.getString("ai_mode", OrbConfig.MODE_XIAOV),
                 autoFallback = bundle.getBoolean("auto_fallback", true),
                 hasDeepSeekKey = bundle.getBoolean("has_deepseek_key", false),
                 geminiVoiceOverlay = bundle.getBoolean("gemini_voice_overlay", false),

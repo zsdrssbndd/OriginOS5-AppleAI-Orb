@@ -114,7 +114,7 @@ object OrbConfig {
         val borderWidthDp: Float = DEFAULT_BORDER_WIDTH_DP,
         val aodEnabled: Boolean = true,
         val aodBrightness: Float = DEFAULT_AOD_BRIGHTNESS,
-        val aiMode: String = MODE_GEMINI,
+        val aiMode: String = MODE_XIAOV,
         val autoFallback: Boolean = true,
         val hasDeepSeekKey: Boolean = false,
         val geminiVoiceOverlay: Boolean = false,
@@ -162,7 +162,7 @@ object OrbConfig {
                 borderWidthDp = obj.optDouble(KEY_ISLAND_BORDER_WIDTH_DP, DEFAULT_BORDER_WIDTH_DP.toDouble()).toFloat().coerceIn(0.5f, 6.0f),
                 aodEnabled = obj.optBoolean(KEY_ISLAND_AOD_ENABLED, true),
                 aodBrightness = obj.optDouble(KEY_ISLAND_AOD_BRIGHTNESS, DEFAULT_AOD_BRIGHTNESS.toDouble()).toFloat().coerceIn(0.15f, 0.90f),
-                aiMode = obj.optString(KEY_AI_MODE, MODE_GEMINI),
+                aiMode = obj.optString(KEY_AI_MODE, MODE_XIAOV),
                 autoFallback = obj.optBoolean(KEY_AUTO_FALLBACK, true),
                 hasDeepSeekKey = obj.optBoolean(KEY_HAS_DEEPSEEK_KEY, false),
                 geminiVoiceOverlay = obj.optBoolean(KEY_GEMINI_VOICE_OVERLAY, false),
@@ -210,7 +210,7 @@ object OrbConfig {
         val rp = routePrefs(context)
         val editor = rp.edit().putBoolean(KEY_HAS_DEEPSEEK_KEY, hasKey)
         if (!rp.contains(KEY_AI_MODE)) {
-            editor.putString(KEY_AI_MODE, MODE_GEMINI)
+            editor.putString(KEY_AI_MODE, MODE_XIAOV)
         }
         editor.commit()
         publishAndNotifyIsland(context)
@@ -251,7 +251,7 @@ object OrbConfig {
         val rp = routePrefs(context)
         val saved = rp.getString(KEY_AI_MODE, null)
         if (!saved.isNullOrBlank()) return saved
-        return MODE_GEMINI
+        return MODE_XIAOV
     }
 
     fun setAiMode(context: Context, mode: String) {

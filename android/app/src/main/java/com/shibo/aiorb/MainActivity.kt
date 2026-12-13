@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "v1.6.1 · 默认 Gemini Live 语音 + 原生灵动岛"
+            text = "v1.7.1 · 全兼容推理+回复磨砂白卡 + 原生灵动岛"
             setTextColor(Color.parseColor("#6B7280"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         })
