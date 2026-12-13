@@ -1,39 +1,81 @@
-# iQOO 9 · OriginOS 5 苹果 AI 液态光球唤醒动画模块
+# OriginOS 5 · Apple AI 灵动岛融合光球 & 多智能体切换模块 (`v1.6.1`)
 
-本项目针对 **iQOO 9（OriginOS 5 / Android 15，`com.vivo.ai.copilot` 蓝心小V 7.1.x）**，将长按电源键唤醒时的**四周彩色跑马灯光效**无损替换为**新 Siri / 国行 Apple 智能顶部液态玻璃胶囊光球动画**，支持 **120Hz 阻尼弹簧展开/缩回**、**覆盖原子岛（SmartIsland）无缝生长**以及**说话时实时麦克风声波液面律动**。
+本项目专为 **iQOO 9（OriginOS 5 / Android 15，`com.vivo.ai.copilot` 蓝心小V 7.1.x）** 打造，基于 **Modern Xposed API（`libxposed` API 101）** 直接注入 `com.android.systemui`、`com.vivo.ai.copilot` 与 `com.google.android.googlequicksearchbox`（**彻底告别无障碍服务、零 LSPosed Legacy 警告**），实现了：
+
+1. **SystemUI 原生常驻灵动岛 + 可调环绕光线 + AMOLED 熄屏柔光**：
+   - 使用 SystemUI 顶层窗口 `TYPE_NAVIGATION_BAR_PANEL (2024)` 原生挂载，永不被杀后台，完全不遮挡左右两侧状态栏。
+   - 支持 **0ms 实时自由调节** 灵动岛宽度（`72–180dp`）、高度（`20–48dp`）、顶部边距（`0–28dp`）、左右偏移（`-40~+40dp`）。
+   - 支持 **紧贴灵动岛边缘的清晰环绕发光光线 + 氛围光晕**：粗细（`0.5–6.0dp`）、强度（`20–150%`）、**🌈 Apple 流光旋转渐变 / 7 种精选纯色 / 任意自定义 HEX 颜色** 与呼吸动效均可实时调教。
+   - 支持 **AMOLED 熄屏显示 (AOD) 专属柔光模式**：监听 `Display.STATE_DOZE`，熄屏显示期间自动降亮柔光、0 FPS 静态省电、每 2 分钟 `±2px` 防烧屏像素微移，并自动透传触摸不影响屏下指纹解锁。
+2. **灵动岛 ↔ 3D 液态玻璃光球 0ms 单窗无缝联动**：
+   - 1:1 还原新版 Siri / Apple Intelligence 3D 液态玻璃光学：双肩弯月面、烟熏球腔、待机态两束交叉红/蓝焦散月牙光瓣、语音态三原色加色丝绸声波，以及浅色/深色模式自动适配。
+   - **帧同步平滑联动**：打开光球时常驻灵动岛平滑融出消失并原位展开为 120Hz 果冻弹性光球；光球缩回后常驻灵动岛带回弹动画重新打开。
+3. **长按电源键 / 灵动岛一键切换三大 AI 智能体（默认 Google Gemini Live）**：
+   - **Google Gemini（默认 · 支持自动直达 Gemini Live 语音对话）**：长按电源键或轻点灵动岛直接唤起 Google Gemini，顶部同步展开灵动岛全彩光球，并在进入界面后约 0.2 秒自动点击官方「打开 Gemini Live」进入免提语音对话（平时手动打开 Gemini 不受影响）。
+   - **DeepSeek AI 智能体（API 流式直连 + 真·液态毛玻璃卡片）**：支持 **DeepSeek-V4.1-Flash (`deepseek-flash`)** 与 **DeepSeek-V4-Pro (`deepseek-v4-pro`)**，硬件实时背景模糊（`FLAG_BLUR_BEHIND`）、可折叠深度思考区、原生语音识别与 TTS 语音朗读（API Key 仅保存在本机私有目录，绝不跨进程暴露）。
+   - **蓝心小V · 原生模式**：保留 OriginOS 5 原生小V语音条与系统控制，仅将四周跑马灯无损替换为灵动岛融合光球。
+   - **长按灵动岛快切胶囊**：在顶部灵动岛长按 `360ms` 直接横向弹出 `DeepSeek | Gemini | 小V | ⚙` 快切栏，单手一键切换。
 
 ---
 
 ## 交付文件（`dist/` 目录）
 
-1. **`dist/AIOrb-OriginOS5-KSU-Module.zip`**：**KernelSU / KernelSU Next 可刷入模块包**（刷入时自动安装 LSPosed 模块 APK，并在每次开机后守护检查）。
-2. **`dist/AIOrb-LSPosed.apk`**：**LSPosed 模块 + 独立预览二合一安装包**（既可在 LSPosed 中勾选 `蓝心小V` 实现系统级替换，也可直接打开 App 预览光球效果与模块激活状态）。
-3. **`preview/index.html`**：电脑/手机浏览器 WebGL 实时交互预览页。
+1. **`dist/AIOrb-LSPosed.apk`**：**LSPosed（Modern API 101）模块 + 灵动岛与多智能体控制中心二合一安装包**。
+2. **`dist/AIOrb-OriginOS5-KSU-Module.zip`**：**KernelSU / KernelSU Next 可刷入模块包**。
+3. **`preview/index.html`**：桌面/手机浏览器 WebGL 实时交互预览页（支持切换待机/全彩语音与浅色/深色玻璃）。
 
 ---
 
-## 技术原理
+## 安装与使用步骤
 
-1. **无损隐藏原版跑马灯（不卡协程）**：
-   - 蓝心小V（`com.vivo.ai.copilot`）通过 `AssistantOS7LightingFragment` 中的 `MyGlRenderView`（1080×2400 OpenGL `SurfaceView`）渲染四周跑马灯，并由 `GlobalEffectSession` 协程等待 `onAnimWakeupEnd` / `onAnimDisappearEnd` 回调。
-   - 模块在 `com.vivo.ai.copilot` 进程内拦截 `MyGlRenderView`，关闭其 UltraHDR 屏幕提亮与 `ZOrderOnTop`，并将其尺寸锁定为屏幕外 `1×1` 透明像素——画面上**零像素跑马灯**且省去 99.9% 原版光效 GPU 开销，同时底层 EGL Surface 正常完成所有动画事件回调，面板绝不卡死。
-2. **高于原子岛的无焦点穿透图层**：
-   - 复用 `com.vivo.ai.copilot` 自身的 `INTERNAL_SYSTEM_WINDOW` 系统权限创建 `TYPE_SYSTEM_ERROR (2010)` 触摸穿透窗口（图层优先级高于状态栏与 `SmartIsland` 原子岛），光球直接从前摄挖孔/原子岛中心（`x=540, y=54`）以阻尼弹簧膨胀展开，退场时提前响应 `startDisappearStatus` 平滑缩回挖孔。
-3. **实时麦克风声波与思考反馈**：
-   - 监听 `LightStateMachine` 分发的 `Wakeup`、`ToListening`、`Amplitude(volume)`、`Generate`、`CancelWakeup` / `Exit` 状态，在“我在听，请说”说话期间实时驱动光球内部液面波浪与棱镜流光律动。
+1. 安装 `dist/AIOrb-LSPosed.apk`（或在 KernelSU 中刷入 `dist/AIOrb-OriginOS5-KSU-Module.zip`）。
+2. 打开 **LSPosed 管理器**（支持最新 LSPosed 2.x / `libxposed` API 101）→ **模块** → 启用 **「Apple AI 光球模块」**，勾选以下作用域：
+   - **系统界面 (`com.android.systemui`)** —— 启用免无障碍原生常驻灵动岛、环绕光线、0ms 变身与长按快切胶囊；
+   - **蓝心小V (`com.vivo.ai.copilot`)** —— 启用长按电源键多智能体路由与跑马灯替换；
+   - **Google (`com.google.android.googlequicksearchbox`)** —— 启用唤起 Gemini 后自动直达 **Gemini Live** 语音对话；
+   - **Apple AI 光球模块 (`com.shibo.aiorb`)** —— 模块激活状态自检。
+3. 重启一次 **系统界面**，并强行停止一次 **蓝心小V** 与 **Google** 应用即可生效。
+4. 打开桌面上的 **「Apple AI 光球模块」** App，随时拖动滑块实时调节灵动岛尺寸、位置、环绕光线粗细与颜色，或切换默认唤醒引擎。
 
 ---
 
-## 安装与启用步骤
+## 完整修改历程（Changelog）
 
-### 方式一：通过 KernelSU 模块刷入
-1. 打开 **KernelSU / KernelSU Next** → **模块** → **安装**，选择 `AIOrb-OriginOS5-KSU-Module.zip` 刷入（无需重启整个手机，刷入过程已自动安装模块 APK）。
-2. 打开 **LSPosed 管理器** → **模块** → 点开 **「Apple AI 光球模块」**：
-   - 打开模块开关；
-   - 勾选作用域 **「蓝心小V (`com.vivo.ai.copilot`)」**。
-3. 结束一次蓝心小V后台进程（或在 ADB 执行 `adb shell am force-stop com.vivo.ai.copilot`），随后**长按电源键**唤醒蓝心小V即可看到顶部液态玻璃光球！
+### `v1.6.1`（2026-12-13）—— 默认 Gemini Live 语音直达 & 长按稳定性彻底修复
+- **默认唤醒引擎切换为 Google Gemini**：全局默认模式由 DeepSeek 改为 `MODE_GEMINI`。
+- **新增自动进入 Gemini Live 语音对话模式**：新增对 `com.google.android.googlequicksearchbox`（`robin.main.MainActivity`）的轻量 Modern API Hook 与设置开关；仅当由本模块唤起 Gemini 时在约 0.2s 内自动点击「打开 Gemini Live」进入免提语音对话，手动点桌面图标打开不受影响。
+- **修复长按偶发无响应**：
+  - 电源键唤起 Gemini 改为直接在 `com.vivo.ai.copilot` 唤醒特权下直达，移除易受 Android 15 后台拉起限制的过桥 Activity 跳板；
+  - 灵动岛长按触发时间优化为 `360ms`、防抖容差放宽至 `28dp`，并监听 `ACTION_USER_PRESENT` 确保锁屏解锁后 100% 恢复触摸。
 
-### 方式二：直接安装 APK
-1. 直接安装 `dist/AIOrb-LSPosed.apk`。
-2. 在 **LSPosed 管理器** 中启用 **「Apple AI 光球模块」** 并勾选 **「蓝心小V」**，强行停止一次「蓝心小V」后长按电源键即可生效。
-3. 打开桌面上的 **「Apple AI 光球模块」** App 可随时查看模块是否已激活，或单独预览光球效果。
+### `v1.6.0`（2026-12-13）—— AMOLED 熄屏显示 (AOD) 灵动岛柔光 & 防烧屏保护
+- **新增 AMOLED 熄屏显示 (AOD) 专属模式**：在 `SystemUiIslandController` 中接入 `DisplayManager.DisplayListener`，自动识别 `Display.STATE_DOZE` / `STATE_DOZE_SUSPEND` 与 `STATE_OFF` 状态。
+- **低功耗与护屏优化**：进入熄屏显示时自动按设定比例（`15–90%`，默认 `45%`）降亮柔光、暂停高刷动画转为 **0 FPS 静态绘制**、每 2 分钟自动执行 `±2px` 像素防烧屏微移，并自动附加 `FLAG_NOT_TOUCHABLE` 防止干扰屏下指纹解锁。
+- **设置面板新增 AOD 独立开关与熄屏柔光亮度滑块**。
+
+### `v1.5.2`（2026-12-13）—— 灵动岛 ↔ 光球帧同步平滑联动动画
+- 将灵动岛与光球切换由硬切升级为帧同步过渡：打开光球时灵动岛先等待光球渲染首帧再以 `130ms` 微拉伸柔隐融出；光球缩回结束时灵动岛以 `240ms` `OvershootInterpolator` Q 弹回弹重新展开，彻底消除空窗黑闪。
+
+### `v1.5.1`（2026-12-13）—— 修复光球收起后灵动岛消失 & 新增可调粗细环绕光线
+- **修复常驻灵动岛消失 Bug**：修复 `OrbView.onDraw` 中 `resetImmediate()` 提前清空 `pendingHideEnd` 导致收起回调永不触发的问题，并在 SystemUI 侧增加 `680ms` 恢复看门狗兜底。
+- **新增紧贴灵动岛边缘的清晰环绕发光光线**：支持在控制中心实时调节 **环绕光线粗细（`0.5–6.0dp`）**、**Apple 流光 / 7 种纯色（新增炫金黄）/ 自定义 HEX 颜色** 与 **外围光晕强度**；拖动滑块或换色时自动收起预览光球方便实时直视顶部效果。
+
+### `v1.5.0`（2026-12-13）—— 全面迁移至 Modern Xposed API (`libxposed` API 101)
+- 针对新版 LSPosed 2.x 的 Legacy API 废弃警告，彻底移除旧版 `de.robv.android.xposed:api:82`、`assets/xposed_init`、`AndroidManifest.xml` 旧元数据、`XSharedPreferences` 及 `MODE_WORLD_READABLE`。
+- 全面切换至 `io.github.libxposed:api:101.0.0`（`XposedModule` + `onPackageReady` + `hook().intercept {}` 现代拦截器链），改用标准 `META-INF/xposed/module.prop`、`java_init.list` 与 `scope.list`，彻底消除 LSPosed 废弃功能警告。
+
+### `v1.4.0`（2026-12-13）—— 彻底告别无障碍 · SystemUI 原生注入灵动岛 + 自由调节 + 真液态毛玻璃
+- **移除无障碍服务**：删除 `ResidentIslandService` 无障碍服务，改为 LSPosed 直接注入 `com.android.systemui`，通过 `TYPE_NAVIGATION_BAR_PANEL (2024)` 实现免无障碍、永不被杀后台的原生常驻灵动岛。
+- **新增灵动岛自由调节与外围光晕**：支持宽度、高度、顶部边距、左右偏移与外围流光/纯色光晕 0ms 跨进程广播实时同步；光球形变起点自动匹配自定义胶囊几何。
+- **三项原生交互升级**：单窗 0ms 连续变身光球、长按灵动岛横向弹出 AI 快切胶囊（`DeepSeek | Gemini | 小V | ⚙`）、DeepSeek 对话卡升级 Android 12+ 硬件实时背景模糊（`FLAG_BLUR_BEHIND`）。
+
+### `v1.3.1`（2026-12-12）—— 3D 交叉焦散月牙光瓣重绘 & 稳定性修复
+- **重构 AGSL / WebGL 光学着色器**：对照真机实拍视频与特写截图重构 `OrbView.kt` 与 `preview/index.html`，将单条横波升级为双肩 3D 液态玻璃弯月面 + 待机态两束交叉红/蓝焦散月牙光瓣 + 底部直融纯白焦散光池 + 语音态三原色加色丝绸花瓣，并重绘超采样自适应启动图标。
+- **修复多项交互问题**：修复 LSPosed 激活状态徽章自检（新增跨进程 Hook 心跳上报）、修复 Gemini 在非 Google 默认语音服务下调用 `HandsFreeActivity` 秒退问题（改为直达 `BardEntryPointActivity`）、修复 DeepSeek 麦克风交接竞态（增加 `320ms` 延迟与自动重试）及误回退问题。
+
+### `v1.2.0`（2026-12-12）—— 多智能体切换（DeepSeek V4.1 Flash / V4 Pro + Gemini）& 常驻灵动岛初版
+- 新增免重启一键切换 **DeepSeek API 流式智能体**（接入官方 `deepseek-flash` / `deepseek-v4-pro` 模型，支持深度思考折叠与 TTS 朗读）、**Google Gemini** 与 **蓝心小V 原生模式**，以及智能兜底切换。
+- 首次引入全局常驻 iPhone 黑色灵动岛胶囊与灵动岛无缝融合形变动画，并实现横屏自动隐藏与状态栏左右无遮挡。
+
+### `v1.0.0 ~ v1.1.0`（2026-12-10）—— OriginOS 5 苹果 AI 液态光球首发
+- 针对 iQOO 9（OriginOS 5 / 蓝心小V `com.vivo.ai.copilot`）完成首发：拦截并压制原生四周跑马灯 `MyGlRenderView`，在 `VWindowDecorView` 顶层注入 120Hz 双轴果冻弹簧物理 AGSL 液态光球，解决与小V底部语音条焦点冲突并开源发布至 GitHub。

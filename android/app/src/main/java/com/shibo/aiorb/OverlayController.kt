@@ -2,30 +2,38 @@ package com.shibo.aiorb
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 
 /**
- * 独立演示 App 内的悬浮窗控制器
- * 采用完全触摸穿透（FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE），
- * 不会与蓝心小V语音条争抢焦点或被外部点击意外挤退；再次点击 App 内按钮即可收起。
+ * 独立悬浮窗控制器（供 App 内悬浮预览 & 长按电源键跳转 Gemini 时的顶部灵动岛光球过渡动画复用）
+ * 完全触摸穿透（FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE）+ LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS，
+ * 直达物理挖孔/灵动岛区域，零焦点争抢。
  */
 class OverlayController(private val context: Context) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var orbView: OrbView? = null
     private var isAttached = false
+    private var autoHideRunnable: Runnable? = null
 
     fun isShowing(): Boolean = isAttached && (orbView?.isOrbVisible() == true)
 
-    fun show() {
+    fun show(voicePulse: Boolean = false, autoHideAfterMs: Long = 0L) {
+        cancelAutoHide()
         if (isAttached) {
+            orbView?.setDemoVoiceSimulation(voicePulse)
             orbView?.show()
+            scheduleAutoHide(autoHideAfterMs)
             return
         }
 
         val view = OrbView(context)
-        val screenWidth = context.resources.displayMetrics.widthPixels
+        val dm = context.resources.displayMetrics
+        val screenWidth = minOf(dm.widthPixels, dm.heightPixels)
         val windowHeight = view.recommendedWindowHeightPx(screenWidth)
 
         val params = WindowManager.LayoutParams(
@@ -40,16 +48,39 @@ class OverlayController(private val context: Context) {
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
 
-        windowManager.addView(view, params)
-        orbView = view
-        isAttached = true
-        view.post { view.show() }
+        runCatching {
+            windowManager.addView(view, params)
+            orbView = view
+            isAttached = true
+            view.post {
+                view.setDemoVoiceSimulation(voicePulse)
+                view.show()
+            }
+            scheduleAutoHide(autoHideAfterMs)
+        }
+    }
+
+    fun setVoicePulse(enabled: Boolean) {
+        orbView?.setDemoVoiceSimulation(enabled)
+    }
+
+    private fun scheduleAutoHide(delayMs: Long) {
+        if (delayMs <= 0L) return
+        val task = Runnable { hide() }
+        autoHideRunnable = task
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    private fun cancelAutoHide() {
+        autoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoHideRunnable = null
     }
 
     fun hide() {
+        cancelAutoHide()
         val view = orbView ?: return
         if (!isAttached) return
         view.hide {
@@ -58,6 +89,7 @@ class OverlayController(private val context: Context) {
     }
 
     fun destroy() {
+        cancelAutoHide()
         removeViewSafely()
     }
 

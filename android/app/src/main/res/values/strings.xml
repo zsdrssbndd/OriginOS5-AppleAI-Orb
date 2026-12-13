@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Apple AI 光球模块</string>
+    <string name="module_description">OriginOS 5 SystemUI 原生灵动岛 + Apple AI 液态光球（Modern libxposed API 101）· 支持自由调节、自定义光晕、长按快切 DeepSeek / Gemini / 蓝心小V</string>
+</resources>

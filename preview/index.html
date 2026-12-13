@@ -3,234 +3,239 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Apple AI Orb - WebGL 预览</title>
+<title>Apple AI 灵动岛光球 v1.3 · 3D 交叉焦散光瓣预览</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #ffffff;
+    background: #f6f7fb;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
+    transition: background 0.3s ease;
   }
-  canvas {
-    display: block;
-    width: 100vw;
-    height: 100vh;
-    cursor: pointer;
-  }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: pointer; }
   .island {
     position: fixed;
-    top: 8px;
+    top: 4px;
     left: 50%;
     transform: translateX(-50%);
-    width: 104px;
-    height: 28px;
-    background: #0b0b0d;
+    width: 96px;
+    height: 29px;
+    background: #000;
     border-radius: 999px;
+    border: 0.75px solid rgba(255,255,255,0.14);
     pointer-events: none;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+    z-index: 1;
   }
-  .hint {
+  .toolbar {
     position: fixed;
-    bottom: 24px;
+    bottom: 28px;
     left: 50%;
     transform: translateX(-50%);
-    color: rgba(0, 0, 0, 0.35);
-    font-size: 13px;
-    pointer-events: none;
-    letter-spacing: 0.5px;
+    display: flex;
+    gap: 10px;
+    z-index: 10;
+    background: rgba(255,255,255,0.86);
+    backdrop-filter: blur(16px);
+    padding: 8px 12px;
+    border-radius: 999px;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.10);
   }
+  .toolbar button {
+    border: none; outline: none; padding: 8px 14px; border-radius: 999px;
+    font-size: 13px; font-weight: 600; cursor: pointer; background: #eef0f5; color: #111318;
+  }
+  .toolbar button.active { background: #0A84FF; color: #fff; }
 </style>
 </head>
 <body>
-<canvas id="glcanvas"></canvas>
-<div class="island" title="灵动岛 / 原子岛位置示意"></div>
-<div class="hint">点击画面展开 / 收起果冻弹性光球</div>
+<div class="island"></div>
+<canvas id="glcanvas" style="position:fixed;inset:0;z-index:2;"></canvas>
+<div class="toolbar">
+  <button id="btnToggle" class="active">展开 / 收起</button>
+  <button id="btnVoice">全彩语音丝绸</button>
+  <button id="btnTheme">深色模式</button>
+</div>
 
 <script>
 const canvas = document.getElementById('glcanvas');
-const gl = canvas.getContext('webgl', { alpha: false, antialias: true, premultipliedAlpha: false });
+const gl = canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: true });
 
-const vsSource = `
-attribute vec2 aPos;
-void main() {
-  gl_Position = vec4(aPos, 0.0, 1.0);
-}
-`;
+const vsSource = `attribute vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
 
 const fsSource = `
 precision highp float;
-
 uniform vec2 iResolution;
 uniform float iTime;
 uniform float iProgX;
 uniform float iProgY;
 uniform float iAlphaVis;
+uniform vec2 iPillSize;
+uniform float iTopAnchor;
+uniform float iVoiceAmp;
+uniform float iVoiceMix;
 uniform float iSlosh;
-uniform float iDpr;
+uniform float iDarkMode;
 
+float sdRoundedBox(vec2 p, vec2 b, float r) {
+  float rr = min(r, min(b.x, b.y));
+  vec2 q = abs(p) - b + vec2(rr);
+  return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - rr;
+}
 float sdSuperellipse(vec2 p, vec2 r, float n) {
   vec2 q = abs(p) / max(r, vec2(0.001));
   float m = pow(pow(q.x, n) + pow(q.y, n), 1.0 / n);
-  float avgR = 0.5 * (r.x + r.y);
-  return (m - 1.0) * avgR;
+  return (m - 1.0) * 0.5 * (r.x + r.y);
 }
-
-float waveHeight(float x, float t, float slosh) {
-  float scale = 1.0 + abs(slosh) * 0.55;
-  float arch = -0.055 * cos(x * 1.45);
-  float inertia = slosh * (0.22 * cos(x * 1.6) + 0.08 * sin(x * 4.2 + t * 5.0));
-  float w1 = 0.050 * scale * sin(x * 3.8 + t * 1.65);
-  float w2 = 0.024 * scale * sin(x * 7.5 - t * 2.45 + 1.1);
-  float w3 = 0.012 * cos(x * 12.0 + t * 3.1);
-  float edgeDrop = 0.055 * x * x;
-  return -0.03 + arch + inertia + w1 + w2 + w3 + edgeDrop;
+float sdIslandOrb(vec2 p, vec2 radius, float morph) {
+  float pillCorner = min(radius.x, radius.y) * mix(1.0, 0.92, morph);
+  return mix(sdRoundedBox(p, radius, pillCorner), sdSuperellipse(p, radius, 2.34), smoothstep(0.18, 0.88, morph));
 }
-
-vec4 renderOrb(vec2 fragCoord) {
-  float vis = clamp(iAlphaVis, 0.0, 1.0);
-  if (vis <= 0.001) return vec4(0.0);
-
-  float px = clamp(iProgX, 0.0, 1.48);
-  float py = clamp(iProgY, 0.0, 1.48);
-  float pAvg = 0.5 * (px + py);
-
-  float fullW = clamp(iResolution.x * 0.36, 130.0 * iDpr, 220.0 * iDpr);
-  float fullH = fullW * 0.78;
-
-  float dotSize = 18.0 * iDpr;
-  float curW = max(dotSize * 0.6, dotSize + (fullW - dotSize) * px);
-  float curH = max(dotSize * 0.6, dotSize + (fullH - dotSize) * py);
-  vec2 radius = vec2(curW * 0.5, curH * 0.5);
-
-  float startCenterY = 34.0 * iDpr;
-  float targetTop = 48.0 * iDpr;
-  float startTop = startCenterY - dotSize * 0.5;
-  float topMargin = startTop + (targetTop - startTop) * py;
-  vec2 center = vec2(iResolution.x * 0.5, topMargin + radius.y);
-  vec2 pos = fragCoord - center;
-
-  float expN = mix(2.0, 2.35, clamp(pAvg, 0.0, 1.0));
-  float dist = sdSuperellipse(pos, radius, expN);
-
-  vec2 shadowOffset = vec2(0.0, radius.y * 0.16);
-  vec2 shadowRadius = radius * vec2(1.02, 0.98);
-  float sDist = sdSuperellipse(pos - shadowOffset, shadowRadius, expN);
-  float shadowBlur = max(radius.y * 0.85, 18.0);
-  float shadowAlpha = exp(-max(sDist, 0.0) / shadowBlur * 2.0) * 0.24 * vis;
-  float shadowVert = smoothstep(-radius.y * 0.7, radius.y * 0.35, pos.y);
-  shadowAlpha *= mix(0.28, 1.0, shadowVert);
-
-  float aa = 1.6;
-  float mask = (1.0 - smoothstep(-aa, aa, dist)) * vis;
-
-  vec3 orbCol = vec3(0.0);
-  if (mask > 0.001) {
-    vec2 uv = pos / max(radius, vec2(1.0));
-    float edgeFactor = clamp(1.0 + dist / max(min(radius.x, radius.y), 1.0), 0.0, 1.0);
-
-    float yW = waveHeight(uv.x, iTime, iSlosh);
-    float dy = uv.y - yW;
-    float liquidMask = smoothstep(-0.06, 0.10, dy);
-
-    vec3 topCol = vec3(0.010, 0.011, 0.014);
-    float sideRim = pow(smoothstep(0.66, 0.99, edgeFactor), 2.8);
-    topCol += vec3(0.14, 0.12, 0.11) * sideRim * smoothstep(-0.65, 0.05, uv.y) * 0.55;
-    topCol *= mix(1.0, 0.15, smoothstep(-0.25, -0.82, uv.y));
-
-    float bottomGrad = smoothstep(-0.05, 0.95, uv.y);
-    float horizVignette = 1.0 - smoothstep(0.30, 1.02, abs(uv.x)) * 0.38;
-    vec3 silverBase = mix(vec3(0.56, 0.60, 0.66), vec3(0.76, 0.78, 0.81), bottomGrad);
-    silverBase *= horizVignette;
-
-    float centerGlow = exp(-pow(uv.x * 1.15, 2.0) - pow((uv.y - 0.62) * 1.75, 2.0));
-    silverBase += vec3(0.22, 0.23, 0.24) * centerGlow;
-
-    float sideDark = smoothstep(0.58, 0.98, edgeFactor) * (0.45 + 0.55 * abs(uv.x));
-    silverBase = mix(silverBase, vec3(0.26, 0.29, 0.34), sideDark * 0.55 * smoothstep(-0.08, 0.30, dy));
-
-    float outerGlassRim = smoothstep(0.84, 0.96, edgeFactor) * (1.0 - smoothstep(0.96, 1.0, edgeFactor));
-    silverBase += vec3(0.22, 0.25, 0.28) * outerGlassRim * smoothstep(-0.05, 0.25, dy);
-
-    orbCol = mix(topCol, silverBase, liquidMask);
-
-    float shift = 0.10 * sin(iTime * 0.85);
-    float phase = uv.x * 1.4 + 0.4 * sin(iTime * 0.7);
-    float horizEnv = exp(-pow((uv.x - shift) * 1.42, 2.0));
-    float softEnv = 0.16 + 0.84 * horizEnv;
-
-    float warmDist = dy + 0.048;
-    float warmGlow = exp(-pow(warmDist / 0.082, 2.0)) * softEnv;
-    vec3 warmColor = mix(vec3(1.0, 0.64, 0.20), vec3(1.0, 0.30, 0.10), clamp(0.45 + 0.55 * (uv.x + 0.25 * sin(iTime * 0.7)), 0.0, 1.0));
-
-    float coolDist = dy - 0.052;
-    float coolGlow = exp(-pow(coolDist / 0.095, 2.0)) * softEnv;
-    vec3 coolColor = mix(vec3(0.06, 0.62, 1.0), vec3(0.18, 0.38, 1.0), clamp(0.5 + 0.5 * cos(phase - 0.3), 0.0, 1.0));
-
-    float coreLine = exp(-pow(dy / 0.022, 2.0)) * horizEnv;
-    vec3 coreColor = mix(vec3(0.82, 0.97, 1.0), vec3(1.0, 0.94, 0.80), clamp(0.5 + 0.45 * uv.x, 0.0, 1.0));
-
-    float wideBlue = exp(-pow((dy - 0.13) / 0.22, 2.0)) * softEnv * smoothstep(-0.06, 0.08, dy);
-    float rightEdgeWarm = exp(-pow((uv.x - 0.90) / 0.14, 2.0)) * exp(-pow((dy - 0.03) / 0.20, 2.0));
-
-    float bandStrength = smoothstep(0.10, 0.68, pAvg) * (1.0 + abs(iSlosh) * 0.22);
-    orbCol += warmColor * warmGlow * 0.88 * bandStrength;
-    orbCol += coolColor * coolGlow * 0.95 * bandStrength;
-    orbCol += vec3(0.08, 0.46, 0.96) * wideBlue * 0.34 * bandStrength;
-    orbCol += coreColor * coreLine * 0.85 * bandStrength;
-    orbCol += vec3(0.92, 0.40, 0.16) * rightEdgeWarm * 0.38 * bandStrength;
-
-    orbCol = orbCol / (1.0 + orbCol * 0.22);
-    orbCol = clamp(orbCol, 0.0, 1.0);
-  }
-
-  vec3 shadowCol = vec3(0.08, 0.09, 0.12);
-  float outAlpha = mask + shadowAlpha * (1.0 - mask);
-  vec3 outPremul = orbCol * mask + shadowCol * shadowAlpha * (1.0 - mask);
-  return vec4(outPremul, outAlpha);
+float idleCrescentPetal(float uvy, float yCurve, float thick, float upSoft, float downSharp, float env) {
+  float dy = uvy - yCurve;
+  float up = exp(-max(-dy - thick * 0.35, 0.0) / upSoft);
+  float dn = 1.0 - smoothstep(thick * 0.45, thick * 0.45 + downSharp, dy);
+  float dnGlow = exp(-max(dy - thick * 0.45, 0.0) / 0.075) * 0.28;
+  return (min(up, dn) + min(up, dnGlow)) * env;
+}
+vec2 voiceSilkPetal(vec2 uv, float yVBase, float vAmpScale, float voicePinch, float vt, float f1, float f2, float p1, float p2, float thickBase) {
+  float ya = yVBase + vAmpScale * (0.85 * sin(uv.x * f1 + vt + p1) + 0.25 * cos(uv.x * 2.2 - vt * 0.75 + p2));
+  float yb = yVBase + vAmpScale * (0.82 * sin(uv.x * f2 - vt * 0.88 + p2) - 0.22 * cos(uv.x * 2.0 + vt * 0.95 + p1));
+  float pad = thickBase * voicePinch * (0.65 + 0.55 * exp(-pow(uv.x * 1.3, 2.0)));
+  float dP = max(min(ya, yb) - pad - uv.y, uv.y - (max(ya, yb) + pad));
+  float body = (1.0 - smoothstep(-0.065, 0.016, dP)) * smoothstep(0.01, 0.12, voicePinch);
+  float glow = exp(-max(dP, 0.0) / 0.095) * voicePinch * 0.42;
+  return vec2(body, glow);
 }
 
 void main() {
   vec2 fragCoord = vec2(gl_FragCoord.x, iResolution.y - gl_FragCoord.y);
-  vec4 orb = renderOrb(fragCoord);
-  vec3 bg = vec3(1.0);
-  vec3 finalCol = orb.rgb + bg * (1.0 - orb.a);
-  gl_FragColor = vec4(finalCol, 1.0);
+  float vis = clamp(iAlphaVis, 0.0, 1.0);
+  if (vis <= 0.001) { gl_FragColor = vec4(0.0); return; }
+
+  float px = clamp(iProgX, -0.08, 1.45);
+  float py = clamp(iProgY, -0.08, 1.45);
+  float pAvg = clamp(0.5 * (px + py), 0.0, 1.25);
+  float morph = clamp(pAvg, 0.0, 1.0);
+
+  float fullW = min(iResolution.x * 0.435, 240.0 * (iPillSize.y / 29.0));
+  float fullH = fullW * 0.735;
+  vec2 radius = 0.5 * vec2(
+    max(iPillSize.x * 0.72, iPillSize.x + (fullW - iPillSize.x) * px),
+    max(iPillSize.y * 0.72, iPillSize.y + (fullH - iPillSize.y) * py)
+  );
+
+  vec2 center = vec2(iResolution.x * 0.5, iTopAnchor + radius.y);
+  vec2 pos = fragCoord - center;
+  float dist = sdIslandOrb(pos, radius, morph);
+  float minR = max(min(radius.x, radius.y), 1.0);
+  vec2 uv = pos / max(radius, vec2(1.0));
+
+  float glassVis = smoothstep(0.14, 0.56, pAvg);
+  float bandVis = smoothstep(0.22, 0.64, pAvg);
+  float vMix = clamp(iVoiceMix, 0.0, 1.0) * bandVis;
+  float vAmp = clamp(iVoiceAmp, 0.0, 1.0);
+
+  float sDist = sdIslandOrb(pos - vec2(0.0, radius.y * 0.17), radius * vec2(1.02, 0.99), morph);
+  float shadowAlpha = exp(-max(sDist, 0.0) / max(radius.y * 0.75, 16.0) * 1.85) * smoothstep(-radius.y * 0.45, radius.y * 0.45, pos.y) * mix(0.24, 0.45, iDarkMode) * vis * glassVis;
+
+  float poleDist = length(vec2(uv.x * 1.12, (uv.y - 0.98) * 1.12));
+  float causticHalo = exp(-max(dist, 0.0) / max(radius.y * 0.40, 10.0)) * exp(-poleDist * poleDist * 2.1) * glassVis * vis;
+  vec3 haloCol = vec3(1.0);
+  float haloStrength = mix(0.76, 0.25 + 0.28 * vMix, iDarkMode);
+
+  float mask = (1.0 - smoothstep(-1.35, 1.35, dist)) * vis;
+  vec3 orbCol = vec3(0.0);
+
+  if (mask > 0.001) {
+    float edgeDistPx = -dist;
+    float edgeNorm = clamp(1.0 - edgeDistPx / minR, 0.0, 1.0);
+    float absX = abs(uv.x);
+
+    float centerDip = (0.115 + 0.055 * abs(iSlosh)) * (1.0 - 0.35 * vMix) * exp(-pow(uv.x * 1.85, 2.0));
+    float wallDrop = 0.28 * pow(clamp((absX - 0.73) / 0.25, 0.0, 1.0), 2.0);
+    float yMeniscus = 0.025 + centerDip + wallDrop + iSlosh * 0.09 * cos(uv.x * 1.4) + 0.022 * sin(uv.x * 1.5 + iTime * 1.2);
+    float dyM = uv.y - yMeniscus;
+
+    vec3 topDome = mix(vec3(0.26, 0.27, 0.29), vec3(0.15, 0.16, 0.18), iDarkMode)
+      * (pow(smoothstep(0.46, 0.99, edgeNorm) * smoothstep(-0.68, 0.16, uv.y), 1.65) * 0.72
+         + exp(-max(-dyM, 0.0) / 0.22) * (0.35 + 0.65 * smoothstep(0.25, 0.92, absX)) * 0.15) * glassVis;
+    topDome *= smoothstep(0.12, 0.44, max(absX - 0.52, uv.y + 0.26));
+
+    float lowerT = smoothstep(-0.02, 0.96, uv.y);
+    vec3 lightGlass = mix(vec3(0.46, 0.48, 0.52), vec3(0.87, 0.89, 0.92), lowerT);
+    lightGlass = mix(lightGlass, vec3(0.31, 0.34, 0.38), smoothstep(0.54, 0.93, edgeNorm) * smoothstep(0.32, 0.96, absX) * 0.52);
+    float whiteWash = clamp(exp(-pow(uv.x * 0.96, 2.0) - pow((uv.y - 0.88) * 1.52, 2.0)) * 0.88 + exp(-pow(uv.x * 1.15, 2.0) - pow((uv.y - 0.99) * 2.1, 2.0)) * 0.65, 0.0, 1.0);
+    lightGlass = mix(lightGlass, vec3(1.0), whiteWash);
+
+    vec3 darkGlass = mix(vec3(0.014, 0.017, 0.024), vec3(0.085, 0.098, 0.125), pow(lowerT, 1.5));
+    float wallInset = smoothstep(1.2, 5.5, edgeDistPx + 4.0 * smoothstep(0.35, 0.85, uv.y));
+    orbCol = mix(topDome, mix(lightGlass, darkGlass, iDarkMode), smoothstep(-0.025, 0.030, dyM) * wallInset * glassVis);
+    orbCol += vec3(0.62, 0.65, 0.70) * exp(-pow(dyM / 0.018, 2.0)) * smoothstep(0.30, 0.88, absX) * wallInset * glassVis * mix(0.28, 0.20, iDarkMode);
+
+    float idleEnv = pow(clamp(1.0 - pow(absX / 0.84, 2.0), 0.0, 1.0), 1.35);
+    float bellySag = (0.105 + 0.065 * abs(iSlosh)) * exp(-pow(uv.x * 1.55, 2.0));
+    float waveW = 0.088 * sin(uv.x * 1.85 + iTime * 1.05) + 0.022 * cos(iTime * 0.8);
+    float waveC = -0.088 * sin(uv.x * 1.80 + iTime * 1.05 - 0.35) - 0.018 * sin(iTime * 0.7);
+    float pRed = idleCrescentPetal(uv.y, 0.032 + bellySag * 0.90 + waveW * idleEnv, 0.044 * idleEnv, 0.088, 0.024, idleEnv);
+    float pBlue = idleCrescentPetal(uv.y, 0.036 + bellySag * 0.95 + waveC * idleEnv, 0.046 * idleEnv, 0.085, 0.024, idleEnv);
+    float pGreen = idleCrescentPetal(uv.y, 0.052 + bellySag * 1.05 + 0.35 * (waveW + waveC) * idleEnv, 0.034 * idleEnv, 0.042, 0.018, idleEnv) * exp(-pow(uv.x * 1.9, 2.0));
+    vec3 idleLight = vec3(1.00, 0.22, 0.10) * (pRed * 1.15) + vec3(0.15, 0.92, 0.25) * (pGreen * 0.98) + vec3(0.06, 0.52, 1.00) * (pBlue * 1.22);
+
+    float voicePinch = pow(clamp(1.0 - pow(absX / 0.97, 3.2), 0.0, 1.0), 0.72);
+    float vAmpScale = (0.165 + 0.115 * vAmp) * voicePinch * (0.42 + 0.85 * exp(-pow(uv.x * 1.35, 2.0)));
+    float vt = iTime * 2.20;
+    float yVBase = 0.035 + 0.095 * exp(-pow(uv.x * 1.45, 2.0)) + iSlosh * 0.10 * cos(uv.x * 1.4);
+    float vThick = 0.036 + 0.026 * vAmp;
+    vec2 rgR = voiceSilkPetal(uv, yVBase, vAmpScale, voicePinch, vt, 1.52, 1.30, 0.10, 2.25, vThick * 1.04);
+    vec2 rgG = voiceSilkPetal(uv, yVBase, vAmpScale, voicePinch, vt, 1.38, 1.58, 2.15, 4.35, vThick * 0.98);
+    vec2 rgB = voiceSilkPetal(uv, yVBase, vAmpScale, voicePinch, vt, 1.62, 1.34, 4.25, 0.40, vThick * 1.05);
+    vec3 voiceLight = vec3(1.00, 0.19, 0.12) * (rgR.x * 1.12 + rgR.y * 0.72) + vec3(0.12, 0.93, 0.22) * (rgG.x * 1.02 + rgG.y * 0.56) + vec3(0.05, 0.50, 1.00) * (rgB.x * 1.15 + rgB.y * 0.82);
+
+    orbCol += mix(idleLight, voiceLight, vMix) * bandVis;
+    orbCol += vec3(0.96, 0.46, 0.20) * exp(-pow((absX - 0.965) / 0.036, 2.0)) * exp(-pow((uv.y - 0.06) / 0.20, 2.0)) * 0.44 * bandVis;
+
+    float rimLine = smoothstep(2.6, 0.5, edgeDistPx) * (1.0 - smoothstep(0.5, -0.3, edgeDistPx));
+    float rimSoft = smoothstep(7.0, 1.0, edgeDistPx) * 0.32;
+    float lowerRim = smoothstep(-0.15, 0.22, uv.y) * (0.68 + 0.55 * smoothstep(0.15, 0.98, uv.y)) * glassVis;
+    orbCol += mix(vec3(1.0), clamp(voiceLight, vec3(0.35), vec3(1.0)), 0.35 * vMix) * (rimLine + rimSoft) * lowerRim * mix(0.85, 0.96, iDarkMode);
+
+    float bottomEdgeWhite = (1.0 - iDarkMode) * glassVis * smoothstep(0.55, 0.98, uv.y) * exp(-pow(uv.x * 1.35, 2.0)) * smoothstep(6.0, 0.0, edgeDistPx);
+    orbCol = mix(orbCol, vec3(1.0), bottomEdgeWhite);
+    orbCol = clamp(orbCol / (1.0 + max(orbCol - vec3(0.78), vec3(0.0)) * 0.38), 0.0, 1.0);
+  }
+
+  vec3 shadowCol = mix(vec3(0.07, 0.08, 0.11), vec3(0.0), iDarkMode);
+  float haloAmt = clamp(causticHalo * haloStrength, 0.0, 0.85);
+  float bgAlpha = clamp(shadowAlpha + haloAmt * (1.0 - 0.35 * iDarkMode), 0.0, 1.0);
+  vec3 bgPremul = clamp(shadowCol * shadowAlpha * (1.0 - haloAmt) + haloCol * haloAmt, vec3(0.0), vec3(1.0));
+  gl_FragColor = vec4(orbCol * mask + bgPremul * (1.0 - mask), clamp(mask + bgAlpha * (1.0 - mask), 0.0, 1.0));
 }
 `;
 
 function createShader(type, source) {
-  const s = gl.createShader(type);
-  gl.shaderSource(s, source);
-  gl.compileShader(s);
+  const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
   return s;
 }
-
 const program = gl.createProgram();
 gl.attachShader(program, createShader(gl.VERTEX_SHADER, vsSource));
 gl.attachShader(program, createShader(gl.FRAGMENT_SHADER, fsSource));
-gl.linkProgram(program);
-gl.useProgram(program);
+gl.linkProgram(program); gl.useProgram(program);
 
 const buf = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, buf);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
-
 const aPos = gl.getAttribLocation(program, 'aPos');
 gl.enableVertexAttribArray(aPos);
 gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
-const uRes = gl.getUniformLocation(program, 'iResolution');
-const uTime = gl.getUniformLocation(program, 'iTime');
-const uProgX = gl.getUniformLocation(program, 'iProgX');
-const uProgY = gl.getUniformLocation(program, 'iProgY');
-const uAlphaVis = gl.getUniformLocation(program, 'iAlphaVis');
-const uSlosh = gl.getUniformLocation(program, 'iSlosh');
-const uDpr = gl.getUniformLocation(program, 'iDpr');
+const U = name => gl.getUniformLocation(program, name);
+const uRes=U('iResolution'), uTime=U('iTime'), uProgX=U('iProgX'), uProgY=U('iProgY'), uAlphaVis=U('iAlphaVis'),
+      uPill=U('iPillSize'), uTop=U('iTopAnchor'), uVoiceAmp=U('iVoiceAmp'), uVoiceMix=U('iVoiceMix'), uSlosh=U('iSlosh'), uDark=U('iDarkMode');
 
 let dpr = 1;
 function resize() {
@@ -239,76 +244,52 @@ function resize() {
   canvas.height = Math.floor(window.innerHeight * dpr);
   gl.viewport(0, 0, canvas.width, canvas.height);
 }
-window.addEventListener('resize', resize);
-resize();
+window.addEventListener('resize', resize); resize();
 
-// 双轴耦合果冻弹簧 + 液面晃动
-let progX = 0, velX = 1.6;
-let progY = 0, velY = 4.2;
-let slosh = -0.55, sloshVel = 3.5;
-let target = 1.0;
+let progX = 0, velX = 1.85, progY = 0, velY = 4.35, slosh = -0.52, sloshVel = 3.4, target = 1.0;
+let voiceSim = false, darkMode = false, smoothVoiceAmp = 0, smoothVoiceMix = 0, smoothDark = 0;
 
-canvas.addEventListener('click', () => {
-  if (target > 0.5) {
-    target = 0.0;
-  } else {
-    target = 1.0;
-    velY = 4.2;
-    velX = 1.6;
-    slosh = -0.55;
-    sloshVel = 3.5;
-  }
+function toggleExpand() {
+  if (target > 0.5) { target = 0.0; voiceSim = false; document.getElementById('btnVoice').classList.remove('active'); }
+  else { target = 1.0; velY = 4.35; velX = 1.85; slosh = -0.52; sloshVel = 3.4; }
+  document.getElementById('btnToggle').classList.toggle('active', target > 0.5);
+}
+canvas.addEventListener('click', toggleExpand);
+document.getElementById('btnToggle').addEventListener('click', toggleExpand);
+document.getElementById('btnVoice').addEventListener('click', () => {
+  voiceSim = !voiceSim; if (voiceSim && target < 0.5) toggleExpand();
+  document.getElementById('btnVoice').classList.toggle('active', voiceSim);
+});
+document.getElementById('btnTheme').addEventListener('click', () => {
+  darkMode = !darkMode; document.body.style.background = darkMode ? '#090b10' : '#f6f7fb';
+  document.getElementById('btnTheme').classList.toggle('active', darkMode);
 });
 
-let lastTs = performance.now();
-const startTs = lastTs;
-
+let lastTs = performance.now(), startTs = lastTs;
 function frame(now) {
-  const dt = Math.min((now - lastTs) / 1000.0, 0.04);
-  lastTs = now;
-
-  const stiffY = target > 0.5 ? 245.0 : 420.0;
-  const dampRatioY = target > 0.5 ? 0.36 : 0.78;
-  const stiffX = target > 0.5 ? 325.0 : 460.0;
-  const dampRatioX = target > 0.5 ? 0.38 : 0.80;
-
-  const dampY = 2.0 * dampRatioY * Math.sqrt(stiffY);
-  const dampX = 2.0 * dampRatioX * Math.sqrt(stiffX);
-
-  const subSteps = 4;
-  const h = dt / subSteps;
-  for (let i = 0; i < subSteps; i++) {
-    const prevVelY = velY;
-    const forceY = -stiffY * (progY - target) - dampY * velY;
-    velY += forceY * h;
-    progY += velY * h;
-
-    const accelY = (velY - prevVelY) / h;
-    const squash = target > 0.5 ? Math.max(-0.45, Math.min(0.45, -accelY * 0.012)) : 0.0;
-    const forceX = -stiffX * (progX - (target + squash)) - dampX * velX;
-    velX += forceX * h;
-    progX += velX * h;
-
-    const sloshForce = -180.0 * slosh - 7.5 * sloshVel + accelY * 0.018;
-    sloshVel += sloshForce * h;
-    slosh = Math.max(-0.65, Math.min(0.65, slosh + sloshVel * h));
+  const dt = Math.min((now - lastTs) / 1000.0, 0.04); lastTs = now;
+  const elapsed = (now - startTs) / 1000.0 + 0.12;
+  const stiffY = target > 0.5 ? 238 : 390, dampY = 2 * (target > 0.5 ? 0.36 : 0.80) * Math.sqrt(stiffY);
+  const stiffX = target > 0.5 ? 315 : 340, dampX = 2 * (target > 0.5 ? 0.39 : 0.82) * Math.sqrt(stiffX);
+  const h = dt / 4;
+  for (let i = 0; i < 4; i++) {
+    const py0 = velY; velY += (-stiffY * (progY - target) - dampY * velY) * h; progY += velY * h;
+    const ay = (velY - py0) / h, sq = target > 0.5 ? Math.max(-0.42, Math.min(0.42, -ay * 0.0115)) : 0;
+    velX += (-stiffX * (progX - (target + sq)) - dampX * velX) * h; progX += velX * h;
+    sloshVel += (-175 * slosh - 7.2 * sloshVel + ay * 0.017) * h;
+    slosh = Math.max(-0.62, Math.min(0.62, slosh + sloshVel * h));
   }
-
-  if (target === 0.0 && progY < 0.004 && progX < 0.004 && Math.abs(velY) < 0.08) {
-    progX = 0; progY = 0; velX = 0; velY = 0;
-  }
-
-  const alphaVis = Math.max(0.0, Math.min(1.0, Math.min(progX, progY) * 2.8));
-  const elapsed = (now - startTs) / 1000.0;
+  const tAmp = voiceSim ? Math.max(0.18, Math.min(1.0, 0.50 + 0.32 * Math.sin(elapsed * 5.2) + 0.18 * Math.sin(elapsed * 11.3 + 0.8))) : 0;
+  smoothVoiceAmp += (tAmp - smoothVoiceAmp) * Math.min(1, dt * (tAmp > smoothVoiceAmp ? 15 : 5.5));
+  smoothVoiceMix += ((voiceSim ? 1 : 0) - smoothVoiceMix) * Math.min(1, dt * (voiceSim ? 8.5 : 3.2));
+  smoothDark += ((darkMode ? 1 : 0) - smoothDark) * Math.min(1, dt * 10);
 
   gl.uniform2f(uRes, canvas.width, canvas.height);
-  gl.uniform1f(uTime, elapsed);
-  gl.uniform1f(uProgX, progX);
-  gl.uniform1f(uProgY, progY);
-  gl.uniform1f(uAlphaVis, alphaVis);
-  gl.uniform1f(uSlosh, slosh);
-  gl.uniform1f(uDpr, dpr);
-
+  gl.uniform1f(uTime, elapsed); gl.uniform1f(uProgX, progX); gl.uniform1f(uProgY, progY);
+  gl.uniform1f(uAlphaVis, target > 0 || progY > 0.002 ? 1.0 : 0.0);
+  gl.uniform2f(uPill, 96 * dpr, 29 * dpr); gl.uniform1f(uTop, 4 * dpr);
+  gl.uniform1f(uVoiceAmp, smoothVoiceAmp); gl.uniform1f(uVoiceMix, smoothVoiceMix);
+  gl.uniform1f(uSlosh, slosh); gl.uniform1f(uDark, smoothDark);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
   requestAnimationFrame(frame);
 }

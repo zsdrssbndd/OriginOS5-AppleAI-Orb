@@ -30,11 +30,11 @@ exit 0
 UPDATER_SCRIPT = "#MAGISK\n"
 
 MODULE_PROP = """id=aiorb_originos5
-name=Apple AI 液态光球唤醒动画 (OriginOS 5)
-version=v1.1.0
-versionCode=110
+name=Apple AI 灵动岛融合光球 & 多智能体切换 (OriginOS 5)
+version=v1.2.0
+versionCode=120
 author=zsdrssbndd
-description=替换 OriginOS 5 蓝心小V 唤醒四周跑马灯为新苹果 AI 顶部液态玻璃光球动画（灵动岛下方Q弹果冻展开 + 实时声波液面律动）
+description=OriginOS 5 灵动岛无缝融合版 Apple AI 液态光球（待机呼吸+全彩丝绸语音律动+深浅色玻璃），支持长按电源键一键切换 DeepSeek API 智能体 / Google Gemini / 蓝心小V
 """
 
 CUSTOMIZE_SH = """SKIPUNZIP=0
@@ -49,6 +49,9 @@ if [ -f "$APK_FILE" ]; then
   chmod 644 /data/local/tmp/AIOrb-LSPosed.apk
   if pm install -r /data/local/tmp/AIOrb-LSPosed.apk >/dev/null 2>&1; then
     ui_print "- APK 安装成功 (com.shibo.aiorb)"
+    pm grant com.shibo.aiorb android.permission.RECORD_AUDIO >/dev/null 2>&1
+    appops set com.shibo.aiorb SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
+    appops set com.shibo.aiorb WRITE_SETTINGS allow >/dev/null 2>&1
   else
     ui_print "! 自动安装 APK 失败，请解压模块手动安装 AIOrb-LSPosed.apk"
   fi
