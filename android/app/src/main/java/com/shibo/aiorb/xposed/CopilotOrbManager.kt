@@ -30,11 +30,10 @@ import org.json.JSONObject
 import java.lang.ref.WeakReference
 
 /**
- * 运行在 com.vivo.ai.copilot 进程内的顶部灵动岛融合光球 & 磨砂白消息卡融合管理器（v1.7.0）：
- * 1. 直连常驻 com.android.systemui 实现灵动岛 ↔ 光球互斥平滑动画；
- * 2. 清除上方白背板与发送框上方的 3 条推荐词条，底部发送框保持纯透明细边胶囊；
- * 3. 在底部透明发送框正上方挂载原生「磨砂白液态玻璃消息卡」，实时流式同步呈现
- *    【你的提问 + 小V深度推理思考过程 + 小V正式回复】，完整装在磨砂白卡片内且永不被光球遮挡。
+ * 运行在 com.vivo.ai.copilot 进程内的顶部灵动岛融合光球 & 极致纯净成果展示管理器（v1.8.1）：
+ * 1. 直连常驻 SystemUI / LiquidVivo 实现灵动岛 ↔ 光球互斥平滑动画；
+ * 2. 彻底隐藏底部发送框、推荐词条、白背板、提示文案与操作按钮，唤醒与说话期间屏幕只保留顶部光球；
+ * 3. 当小V生成回复后，仅在屏幕底部优雅浮现「磨砂白液态玻璃成果卡」展示最终成果。
  */
 object CopilotOrbManager {
 
@@ -291,56 +290,47 @@ object CopilotOrbManager {
         val inputBar = findBottomInputCapsule(bottomInputAnchorText, root, screenW, bottomBarMinY)
         if (inputBar != null) {
             inputBar.getLocationOnScreen(loc)
-            if (loc[1] > screenH / 2) {
+            if (loc[1] in (screenH / 2)..(screenH - dp(ctx, 30f).toInt())) {
                 bottomBarTopPx = loc[1]
             }
-            applyTransparentBottomBarStyle(inputBar)
+            // 彻底隐形底部发送框（不设 GONE，避免破坏小V内部语音监听状态机）
+            hideBottomInputBarCompletely(inputBar)
         }
 
         val contentLimitY = bottomBarTopPx - dp(ctx, 10f).toInt()
         val topHalfY = (screenH * 0.52f).toInt()
         val allTextAboveBar = mutableListOf<CapturedLine>()
-        val topAreaNonBarViews = mutableListOf<View>()
 
-        // 第二遍：清理发送框以上的所有白色背板，并用通用方式收集所有文本（兼容 TextView、自定义富文本/Markdown 推理控件）
+        // 第二遍：彻底清理整个小V浮窗内除光球与成果卡之外的所有原生 UI（背板、发送框外框、图标、推荐词条、提示文案），
+        // 同时从上方内容区采集小V生成的推理与回复成果
         fun walk(view: View, depth: Int) {
-            if (depth > 16 || view.visibility != View.VISIBLE) return
-            if (view.tag == ORB_VIEW_TAG ||
-                view.tag == FROSTED_CARD_TAG ||
-                view === inputBar ||
-                (inputBar != null && isDescendantOf(view, inputBar)) ||
-                view.javaClass.name.contains("MyGlRenderView")
-            ) return
+            if (depth > 16) return
+            if (view.tag == ORB_VIEW_TAG || view.tag == FROSTED_CARD_TAG) return
 
-            val w = view.width
-            val h = view.height
-            view.getLocationOnScreen(loc)
-            val y = loc[1]
-
-            // 清除发送框上方的大面积白/浅色背板
-            if (y < contentLimitY &&
-                w >= (screenW * 0.34f).toInt() &&
-                h >= dp(ctx, 28f).toInt() &&
-                h <= (screenH * 0.78f).toInt()
-            ) {
-                if (isOpaqueLightSurface(view)) {
-                    clearViewSurface(view)
-                    if (view !is ViewGroup && view !is TextView) {
-                        view.alpha = 0f
-                    }
+            val isInsideInputBar = view === inputBar || (inputBar != null && isDescendantOf(view, inputBar))
+            if (view !== root) {
+                clearViewSurface(view)
+                if (view !is ViewGroup) {
+                    view.alpha = 0f
                 }
             }
 
-            if (y < contentLimitY) {
-                val extracted = extractTextFromAnyView(view)
-                if (extracted.isNotEmpty()) {
-                    val isReason = isReasoningView(view, extracted)
-                    allTextAboveBar += CapturedLine(y, extracted, isReason, view)
-                    if (view !is ViewGroup) {
-                        topAreaNonBarViews += view
+            if (isInsideInputBar) {
+                if (view !== root) {
+                    view.alpha = 0f
+                }
+                return
+            }
+
+            if (view.visibility == View.VISIBLE && !view.javaClass.name.contains("MyGlRenderView")) {
+                view.getLocationOnScreen(loc)
+                val y = loc[1]
+                if (y < contentLimitY) {
+                    val extracted = extractTextFromAnyView(view)
+                    if (extracted.isNotEmpty() && !isBottomBarPlaceholderText(extracted)) {
+                        val isReason = isReasoningView(view, extracted)
+                        allTextAboveBar += CapturedLine(y, extracted, isReason, view)
                     }
-                } else if (view !is ViewGroup && y < contentLimitY && h < (screenH * 0.65f).toInt()) {
-                    topAreaNonBarViews += view
                 }
             }
 
@@ -352,17 +342,35 @@ object CopilotOrbManager {
         }
         runCatching { walk(root, 0) }
 
-        // 判断当前处于「待机推荐词条态」还是「已有提问/推理/回复态」
-        val hasActiveConversation = allTextAboveBar.any {
-            it.y < topHalfY || it.isReasoning || it.text.length > 26
-        }
-
         val card = ensureFrostedReplyCard(root)
         val bodyTv = activeCardBodyRef?.get()
         val scroll = activeCardScrollRef?.get()
 
-        if (!hasActiveConversation) {
-            // 待机态：发送框上方只有 3 条推荐词条 -> 彻底隐藏它们，不显示磨砂白卡片
+        // 过滤系统杂项按钮与去重
+        val ordered = allTextAboveBar.sortedBy { it.y }
+        val cleaned = mutableListOf<CapturedLine>()
+        val seenTexts = mutableSetOf<String>()
+        for (item in ordered) {
+            item.view.alpha = 0f
+            val t = item.text
+            if (isSystemNoiseText(t)) continue
+            if (seenTexts.add(t)) {
+                cleaned += item
+            }
+        }
+
+        // 严格判断是否已有「小V回复成果」：
+        // - 待机推荐词条（都在下半屏且短文本）-> 不展示
+        // - 仅识别出用户刚说的 1 句短话、小V尚未回复 -> 不展示（只保留光球）
+        // - 出现小V回复（>=2 条内容，或有推理内容，或出现长回复文本）-> 只展示成果
+        val hasReplyResult = when {
+            cleaned.any { it.isReasoning } -> true
+            cleaned.any { it.text.length > 26 } -> true
+            cleaned.size >= 2 && cleaned.any { it.y < topHalfY } -> true
+            else -> false
+        }
+
+        if (!hasReplyResult) {
             for (item in allTextAboveBar) {
                 hideSuggestionPillForText(item.view, root, inputBar, screenW)
             }
@@ -371,35 +379,28 @@ object CopilotOrbManager {
             return
         }
 
-        // 对话/推理态：将发送框上方所有原位文本/推理控件与小图标全部隐形，统一在下方磨砂白卡片内完整展示
-        for (v in topAreaNonBarViews) {
-            v.alpha = 0f
-        }
-        val ordered = allTextAboveBar.sortedBy { it.y }
-        val filtered = mutableListOf<CapturedLine>()
-        val seenTexts = mutableSetOf<String>()
-        for (item in ordered) {
-            item.view.alpha = 0f
-            val t = item.text
-            if (t.contains("AI生成") || t.contains("AI 生成") || t == "复制" || t == "朗读" || t == "重新生成") {
-                continue
-            }
-            if (seenTexts.add(t)) {
-                filtered += item
-            }
+        // 只展示最终成果：如果第 1 条是用户的短提问复述且后面已有小V回复，跳过用户提问只呈现成果
+        val resultLines = if (
+            cleaned.size >= 2 &&
+            !cleaned[0].isReasoning &&
+            cleaned[0].text.length <= 60
+        ) {
+            cleaned.drop(1)
+        } else {
+            cleaned
         }
 
-        if (filtered.isNotEmpty() && bodyTv != null) {
-            val key = filtered.joinToString("\u0001") { "${it.isReasoning}:${it.text}" }
+        if (resultLines.isNotEmpty() && bodyTv != null) {
+            val key = resultLines.joinToString("\u0001") { "${it.isReasoning}:${it.text}" }
             if (key != lastMirroredKey) {
                 lastMirroredKey = key
-                bodyTv.text = buildStyledCardContent(filtered)
+                bodyTv.text = buildStyledCardContent(resultLines)
                 scroll?.post { scroll.fullScroll(View.FOCUS_DOWN) }
             }
 
+            // 发送框已删除，磨砂白成果卡直接优雅贴近屏幕底部
             val lp = card.layoutParams as FrameLayout.LayoutParams
-            val desiredBottomMargin = (screenH - bottomBarTopPx)
-                .coerceIn(dp(ctx, 72f).toInt(), (screenH * 0.55f).toInt()) + dp(ctx, 12f).toInt()
+            val desiredBottomMargin = dp(ctx, 32f).toInt()
             if (lp.bottomMargin != desiredBottomMargin) {
                 lp.bottomMargin = desiredBottomMargin
                 card.layoutParams = lp
@@ -407,7 +408,7 @@ object CopilotOrbManager {
 
             if (card.visibility != View.VISIBLE) {
                 card.alpha = 0f
-                card.translationY = dp(ctx, 16f)
+                card.translationY = dp(ctx, 18f)
                 card.visibility = View.VISIBLE
                 card.animate()
                     .alpha(1f)
@@ -421,6 +422,26 @@ object CopilotOrbManager {
             card.visibility = View.GONE
             lastMirroredKey = ""
         }
+    }
+
+    private fun isBottomBarPlaceholderText(t: String): Boolean {
+        return t.contains("点击输入") ||
+            t.contains("按住说话") ||
+            t.contains("我在听") ||
+            t.contains("请说") ||
+            t == "输入"
+    }
+
+    private fun isSystemNoiseText(t: String): Boolean {
+        return t.contains("AI生成") ||
+            t.contains("AI 生成") ||
+            t == "复制" ||
+            t == "朗读" ||
+            t == "重新生成" ||
+            t == "继续追问" ||
+            t == "分享" ||
+            t == "赞" ||
+            t == "踩"
     }
 
     /**
@@ -478,29 +499,21 @@ object CopilotOrbManager {
     }
 
     /**
-     * 在磨砂白卡片内部清晰分区排版：用户提问（柔和灰） + 💭 推理思考（淡灰小字） + 小V正式回复（深黑正文）
+     * 在磨砂白成果卡片内清晰排版：💭 推理思考（淡灰小字，如有） + 小V最终回复成果（深黑正文）
      */
     private fun buildStyledCardContent(lines: List<CapturedLine>): CharSequence {
         val sb = SpannableStringBuilder()
         lines.forEachIndexed { idx, item ->
             if (idx > 0) sb.append("\n\n")
             val start = sb.length
-            when {
-                idx == 0 && lines.size >= 2 && !item.isReasoning && item.text.length <= 60 -> {
-                    sb.append("“${item.text}”")
-                    sb.setSpan(ForegroundColorSpan(Color.parseColor("#6B7280")), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(RelativeSizeSpan(0.88f), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-                item.isReasoning -> {
-                    val prefix = if (item.text.startsWith("💭") || item.text.contains("思考")) "" else "💭 "
-                    sb.append(prefix).append(item.text)
-                    sb.setSpan(ForegroundColorSpan(Color.parseColor("#64748B")), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(RelativeSizeSpan(0.86f), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-                else -> {
-                    sb.append(item.text)
-                    sb.setSpan(ForegroundColorSpan(Color.parseColor("#14171F")), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
+            if (item.isReasoning) {
+                val prefix = if (item.text.startsWith("💭") || item.text.contains("思考")) "" else "💭 "
+                sb.append(prefix).append(item.text)
+                sb.setSpan(ForegroundColorSpan(Color.parseColor("#64748B")), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(RelativeSizeSpan(0.86f), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            } else {
+                sb.append(item.text)
+                sb.setSpan(ForegroundColorSpan(Color.parseColor("#14171F")), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
         return sb
@@ -644,39 +657,26 @@ object CopilotOrbManager {
         return fallback
     }
 
-    private fun applyTransparentBottomBarStyle(bar: ViewGroup) {
+    /**
+     * 彻底隐藏底部发送框容器及其全部子控件（相机、文字、麦克风、+号、边框、阴影），
+     * 保留视图挂载而不设 GONE，确保小V底层语音收音与状态机正常工作。
+     */
+    private fun hideBottomInputBarCompletely(bar: ViewGroup) {
         val ctx = bar.context
-        fun styleChildren(v: View) {
-            if (v !== bar) {
-                clearViewSurface(v)
-            }
-            if (v is TextView) {
-                v.setTextColor(Color.parseColor("#FFFFFFFF"))
-                v.setHintTextColor(Color.parseColor("#DCFFFFFF"))
-                v.setShadowLayer(dp(ctx, 3f), 0f, dp(ctx, 1f), Color.parseColor("#AA000000"))
-            } else if (v is ImageView) {
-                v.setColorFilter(Color.parseColor("#F5FFFFFF"), PorterDuff.Mode.SRC_IN)
-            }
+        fun hideTree(v: View) {
+            clearViewSurface(v)
+            v.alpha = 0f
+            v.isClickable = false
+            v.isLongClickable = false
+            v.isFocusable = false
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
-                    styleChildren(v.getChildAt(i))
+                    hideTree(v.getChildAt(i))
                 }
             }
         }
-        styleChildren(bar)
-
-        clearCardViewBg(bar)
-        bar.backgroundTintList = null
-        bar.background = GradientDrawable().apply {
-            setColor(Color.TRANSPARENT)
-            cornerRadius = dp(ctx, 99f)
-            setStroke(
-                dp(ctx, 1.0f).toInt().coerceAtLeast(1),
-                Color.parseColor("#66FFFFFF")
-            )
-        }
-        bar.elevation = 0f
-        bar.clipToOutline = true
+        hideTree(bar)
+        bar.translationY = dp(ctx, 260f)
         bar.setTag(STYLED_BLACK_BAR_KEY, true)
     }
 

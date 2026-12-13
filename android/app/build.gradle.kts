@@ -28,8 +28,8 @@ android {
         applicationId = "com.shibo.aiorb"
         minSdk = 33
         targetSdk = 34
-        versionCode = 28
-        versionName = "1.8.0"
+        versionCode = 29
+        versionName = "1.8.1"
 
         buildConfigField("String", "DEFAULT_DEEPSEEK_KEY", "\"$defaultDeepSeekKey\"")
     }
